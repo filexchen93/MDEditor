@@ -57,6 +57,7 @@ export type ProgressiveDecorationKind =
   | "horizontal-rule"
   | "task"
   | "code"
+  | "code-block-line"
   | "code-info"
   | "syntax"
   | "image"
@@ -75,6 +76,10 @@ export interface ProgressiveDecorationSpec {
     readonly markdown: string;
   };
   readonly checked?: boolean;
+  readonly codeBlock?: {
+    readonly first: boolean;
+    readonly last: boolean;
+  };
   readonly complex?: {
     readonly kind: ComplexBlockKind;
     readonly source: string;
@@ -333,6 +338,26 @@ export function collectProgressiveDecorations(
       specs.push({ kind, from: visibleFrom, to: visibleTo });
     }
   };
+  const addCodeBlock = (nodeFrom: number, nodeTo: number) => {
+    const firstLine = state.doc.lineAt(nodeFrom).number;
+    const lastLine = state.doc.lineAt(Math.max(nodeFrom, nodeTo - 1)).number;
+    const visibleFirst = state.doc.lineAt(Math.max(from, nodeFrom)).number;
+    const visibleLast = state.doc.lineAt(
+      Math.max(Math.max(from, nodeFrom), Math.min(to, nodeTo) - 1),
+    ).number;
+    for (let number = visibleFirst; number <= visibleLast; number += 1) {
+      const line = state.doc.line(number);
+      const key = `code-block-line:${line.from}`;
+      if (seenBlockLines.has(key)) continue;
+      seenBlockLines.add(key);
+      specs.push({
+        kind: "code-block-line",
+        from: line.from,
+        to: line.from,
+        codeBlock: { first: number === firstLine, last: number === lastLine },
+      });
+    }
+  };
 
   const tree = ensureSyntaxTree(state, to, 50) ?? syntaxTree(state);
   tree.iterate({
@@ -490,12 +515,13 @@ export function collectProgressiveDecorations(
               complex,
             });
           }
-          addVisibleMark("code", node.from, node.to);
+          addCodeBlock(node.from, node.to);
           break;
         }
         case "CodeBlock":
+          addCodeBlock(node.from, node.to);
+          break;
         case "InlineCode":
-        case "CodeText":
           addVisibleMark("code", node.from, node.to);
           break;
         case "CodeInfo":
@@ -1330,6 +1356,16 @@ function buildDecorations(
       continue;
     }
 
+    if (spec.kind === "code-block-line") {
+      const classes = ["cm-md-code-block-line"];
+      if (spec.codeBlock?.first) classes.push("cm-md-code-block-start");
+      if (spec.codeBlock?.last) classes.push("cm-md-code-block-end");
+      ranges.push(
+        Decoration.line({ class: classes.join(" ") }).range(spec.from),
+      );
+      continue;
+    }
+
     if (spec.kind === "task") {
       ranges.push(
         Decoration.replace({
@@ -1672,9 +1708,33 @@ const progressiveRenderingTheme = EditorView.theme({
     cursor: "pointer",
   },
   "&.cm-md-hybrid .cm-md-code": {
+    fontFamily: '"Cascadia Code", "SFMono-Regular", Consolas, monospace',
+    padding: ".12em .3em",
     borderRadius: "4px",
-    color: "var(--accent, #6d3f2a)",
-    backgroundColor: "var(--accent-surface, #e9dfd0a8)",
+    color: "var(--editor-fg, #292722)",
+    backgroundColor: "var(--inline-code-bg, #eee5d9)",
+    boxDecorationBreak: "clone",
+  },
+  "&.cm-md-hybrid .cm-line.cm-md-code-block-line": {
+    fontFamily: '"Cascadia Code", "SFMono-Regular", Consolas, monospace',
+    lineHeight: "1.72",
+    padding: "0 1em",
+    borderLeft: "1px solid var(--code-border, #d9d2c5)",
+    borderRight: "1px solid var(--code-border, #d9d2c5)",
+    color: "var(--editor-fg, #292722)",
+    backgroundColor: "var(--code-block-bg, #f7efe4)",
+  },
+  "&.cm-md-hybrid .cm-line.cm-md-code-block-start": {
+    paddingTop: ".75em",
+    borderTop: "1px solid var(--code-border, #d9d2c5)",
+    borderTopLeftRadius: "6px",
+    borderTopRightRadius: "6px",
+  },
+  "&.cm-md-hybrid .cm-line.cm-md-code-block-end": {
+    paddingBottom: ".75em",
+    borderBottom: "1px solid var(--code-border, #d9d2c5)",
+    borderBottomLeftRadius: "6px",
+    borderBottomRightRadius: "6px",
   },
   "&.cm-md-hybrid .cm-md-code-info": {
     color: "var(--text-muted, #7c6759)",

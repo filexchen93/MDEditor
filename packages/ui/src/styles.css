@@ -48,6 +48,9 @@ textarea {
   --notice-fg: #69492f;
   --shadow: rgb(71 58 41 / 16%);
   --editor-fg: #292722;
+  --inline-code-bg: #eee5d9;
+  --code-block-bg: #f7efe4;
+  --code-border: #d9d2c5;
   --syntax-keyword: #8d3f55;
   --syntax-string: #537342;
   --syntax-literal: #87551f;
@@ -84,6 +87,9 @@ textarea {
   --notice-fg: #f1cea2;
   --shadow: rgb(0 0 0 / 34%);
   --editor-fg: #e4ddd3;
+  --inline-code-bg: #38312c;
+  --code-block-bg: #211f1d;
+  --code-border: #514a43;
   --syntax-keyword: #e18aa4;
   --syntax-string: #a7c98c;
   --syntax-literal: #deb174;
@@ -117,6 +123,9 @@ textarea {
     --notice-fg: #f1cea2;
     --shadow: rgb(0 0 0 / 34%);
     --editor-fg: #e4ddd3;
+    --inline-code-bg: #38312c;
+    --code-block-bg: #211f1d;
+    --code-border: #514a43;
     --syntax-keyword: #e18aa4;
     --syntax-string: #a7c98c;
     --syntax-literal: #deb174;

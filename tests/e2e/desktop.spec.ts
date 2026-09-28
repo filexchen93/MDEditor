@@ -2650,6 +2650,137 @@ test("hybrid rendering is derived and preserves caret and undo history", async (
   await expect.poll(() => readEditorSource(editor)).toBe(source);
 });
 
+for (const theme of ["paper", "dark"] as const) {
+  test(`hybrid code uses preview styling and remains editable in ${theme} theme`, async ({
+    page,
+  }, testInfo) => {
+    await page.goto("/");
+    const source = [
+      "# 代码展示",
+      "",
+      "中文正文中的 `npm run build` 和 `user.name`。",
+      "",
+      "```javascript",
+      "const name = '中文';",
+      "",
+      "console.log(name);",
+      "```",
+      "",
+      "    first line",
+      "    second line",
+      "",
+      "结束正文。",
+    ].join("\n");
+    const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+    await editor.click();
+    await editor.press("ControlOrMeta+a");
+    await page.keyboard.insertText(source);
+    await editor.press("ControlOrMeta+Home");
+    await page
+      .locator("details.settings-menu > summary")
+      .filter({ hasText: /^设置$/u })
+      .click();
+    await page.getByLabel("主题", { exact: true }).selectOption(theme);
+    await page
+      .locator("details.settings-menu > summary")
+      .filter({ hasText: /^设置$/u })
+      .click();
+    await page.getByRole("radio", { name: "双栏" }).click();
+    const preview = page.frameLocator('iframe[title="Markdown 实时预览"]');
+    const background =
+      theme === "paper" ? "rgb(247, 239, 228)" : "rgb(33, 31, 29)";
+    await expect(preview.locator("pre").first()).toHaveCSS(
+      "background-color",
+      background,
+    );
+    const previewBlock = await preview
+      .locator("pre")
+      .first()
+      .evaluate((node) => {
+        const style = getComputedStyle(node);
+        return {
+          background: style.backgroundColor,
+          border: style.borderTopColor,
+        };
+      });
+    const previewInline = await preview
+      .locator("p code")
+      .first()
+      .evaluate((node) => {
+        const style = getComputedStyle(node);
+        return {
+          background: style.backgroundColor,
+          font: style.fontFamily,
+          padding: style.paddingLeft,
+        };
+      });
+    await page.getByRole("radio", { name: "混合" }).click();
+    const blockLines = page.locator(".cm-md-code-block-line");
+    await expect(blockLines).toHaveCount(7);
+    await expect(page.locator(".cm-md-code-block-start")).toHaveCount(2);
+    await expect(page.locator(".cm-md-code-block-end")).toHaveCount(2);
+    await expect(page.locator(".cm-md-code")).toHaveCount(2);
+    await expect(blockLines.first()).toHaveCSS(
+      "background-color",
+      previewBlock.background,
+    );
+    await expect(blockLines.first()).toHaveCSS(
+      "border-top-color",
+      previewBlock.border,
+    );
+    await expect(page.locator(".cm-md-code").first()).toHaveCSS(
+      "background-color",
+      previewInline.background,
+    );
+    await expect(page.locator(".cm-md-code").first()).toHaveCSS(
+      "font-family",
+      previewInline.font,
+    );
+    await expect(page.locator(".cm-md-code").first()).toHaveCSS(
+      "padding-left",
+      previewInline.padding,
+    );
+    // Blank code rows remain part of the same panel; code contents retain highlighting.
+    await expect(blockLines.nth(2)).toHaveText("");
+    await expect(blockLines.nth(2)).toHaveCSS(
+      "background-color",
+      previewBlock.background,
+    );
+    await expect(blockLines.locator(".cm-md-code")).toHaveCount(0);
+    await expect(page.locator(".cm-code-keyword")).toContainText("const");
+    await page.screenshot({
+      path: testInfo.outputPath(`hybrid-code-${theme}.png`),
+    });
+    await blockLines.filter({ hasText: "console.log(name);" }).click();
+    await editor.press("End");
+    await editor.press("x");
+    await expect
+      .poll(() => readEditorSource(editor))
+      .toBe(source.replace("console.log(name);", "console.log(name);x"));
+    await editor.press("ControlOrMeta+z");
+    await expect.poll(() => readEditorSource(editor)).toBe(source);
+    const inline = page.locator(".cm-md-code").first();
+    await inline.click();
+    await expect(inline).toContainText("`npm run build`");
+    await expect.poll(() => readEditorSource(editor)).toBe(source);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await editor.press("ControlOrMeta+Home");
+    await page.screenshot({
+      path: testInfo.outputPath(`hybrid-code-${theme}-narrow.png`),
+    });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await expect(blockLines.first()).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.getByRole("radio", { name: "源码", exact: true }).click();
+    await expect(blockLines).toHaveCount(0);
+    await expect.poll(() => readEditorSource(editor)).toBe(source);
+  });
+}
+
 test("Chinese IME composition is committed once and remains undoable", async ({
   page,
 }) => {

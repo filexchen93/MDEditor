@@ -21,6 +21,53 @@ import {
 } from "./progressive-rendering.js";
 
 describe("progressive Markdown rendering", () => {
+  it("keeps fenced and indented code in continuous blocks including blank lines and clipped viewports", () => {
+    const text = [
+      "正文 `inline code`",
+      "",
+      "```js",
+      "const name = '中文';",
+      "",
+      "console.log(name);",
+      "```",
+      "",
+      "    first line",
+      "    second line",
+    ].join("\n");
+    const state = createSourceEditorState({ text, mode: "hybrid" });
+    const specs = collectProgressiveDecorations(state);
+    const blocks = specs.filter(({ kind }) => kind === "code-block-line");
+    expect(blocks.map(({ from }) => state.doc.lineAt(from).number)).toEqual([
+      3, 4, 5, 6, 7, 9, 10,
+    ]);
+    expect(blocks.map(({ codeBlock }) => codeBlock)).toEqual([
+      { first: true, last: false },
+      { first: false, last: false },
+      { first: false, last: false },
+      { first: false, last: false },
+      { first: false, last: true },
+      { first: true, last: false },
+      { first: false, last: true },
+    ]);
+    expect(
+      specs
+        .filter(({ kind }) => kind === "code")
+        .map(({ from, to }) => state.sliceDoc(from, to)),
+    ).toEqual(["`inline code`"]);
+    const clipped = collectProgressiveDecorations(
+      state,
+      state.doc.line(4).from + 3,
+      state.doc.line(6).to,
+    ).filter(({ kind }) => kind === "code-block-line");
+    expect(clipped.map(({ from }) => state.doc.lineAt(from).number)).toEqual([
+      4, 5, 6,
+    ]);
+    expect(
+      clipped.every(({ codeBlock }) => !codeBlock?.first && !codeBlock?.last),
+    ).toBe(true);
+    expect(state.sliceDoc()).toBe(text);
+  });
+
   it("derives reversible previews only for supported inline and block HTML", () => {
     const text = [
       "按 <kbd>Ctrl</kbd> 与 <sub>2</sub>，再换行<br>。",
