@@ -1,6 +1,12 @@
 # Roadmap
 
-Milestones are quality gates. A later milestone does not begin broadly until the previous completion criteria are demonstrated.
+## Current status — 0.1.0 delivered
+
+Updated: 2026-09-28. [0.1.0 for Windows x64](https://github.com/filexchen93/MDEditor/releases/tag/v0.1.0) was published on 2026-09-24 from source commit `8aa38382dafb84deaab594cfd733e7fa06d6d0e0`. Its cross-platform CI passed all 12 jobs; the subsequent documentation commit `25c5313` also has a [successful CI run](https://github.com/filexchen93/MDEditor/actions/runs/36020847306). See the [release record](RELEASE_NOTES_0.1.0.md) for the artifact and evidence.
+
+M0–M3 are complete. M4–M6 are **delivered and closed for the first-release phase**. On 2026-09-28 the maintainer explicitly decided to stop the remaining manual acceptance work and use actual user experience to guide subsequent fixes. Closure records this delivery decision; it does not claim that unperformed system IME, physical-keyboard, display or installed-package checks passed. The old manual checklists remain historical references, not active blockers or tasks to resume.
+
+Subsequent behavior changes retain the automated gates in `CONTRIBUTING.md`, with regression coverage for reproducible user reports. The [post-release plan](POST_RELEASE_PLAN.md) owns active work and candidate improvements. The milestone scope and dated implementation records below explain how 0.1.0 was built; their original acceptance criteria are historical.
 
 ## M0 — Engineering and quality baseline
 
@@ -70,60 +76,220 @@ commercial licensing and automated publication remain deferred.
 
 ## M4 — Typora-class single-document authoring
 
-Status: **in progress**. The current source-safe hybrid layer is the foundation,
-not the finished authoring experience.
+Status: **delivered and closed for 0.1.0**. Single-document authoring is implemented; further experience improvements are driven by user feedback. Historical implementation evidence follows.
 
-- Implement live preview with active Markdown structures expanding back to
-  editable source without introducing a second document state.
-- Add transaction-based formatting commands for common inline and block syntax.
-- Complete table row, column, alignment, resize and reorder operations.
-- Add footnotes, YAML front matter, TOC, GitHub alerts, inline/display math and a
-  shared editor/export Markdown profile.
-- Expose and verify find/replace; add outline filtering, word/character/line and
-  reading-time statistics, focus/typewriter modes and Markdown auto-pairing.
-- Preserve IME correctness, undo history, byte fidelity, renderer isolation and
-  the existing 1/10 MiB performance gates.
+Progress: the first M4 command slice is implemented. A shared CodeMirror
+transaction layer now formats bold, italic, strikethrough, inline code, links,
+images, H1-H3 headings, blockquotes, ordered/unordered/task lists, fenced code
+and KaTeX blocks, horizontal rules and starter tables. Legacy task/table entry
+points delegate to the same command path. The same toolbar now inserts a
+standalone `[toc]` marker as one undoable transaction; its existing preview and
+export remain derived from canonical Markdown.
+It supports empty and multiple selections, Unicode, repeat-to-toggle behavior,
+CRLF serialization and one-step undo. The application exposes every command in
+an accessible keyboard-navigable toolbar and provides Ctrl/Command+B, I and K.
+The first live-preview slice also hides derived delimiters for inactive headings,
+emphasis, strikethrough, links, quotes, lists and code, then restores the exact
+source marks when a cursor or selection enters their owning structure. List
+markers retain a readable visual replacement, selection changes do not edit the
+document, and composition continues to use the existing IME-safe refresh path.
+Inactive images now replace their Markdown with a protocol-filtered preview;
+tables use the shared sanitized GFM renderer with preserved column alignment;
+and KaTeX/Mermaid blocks replace duplicate source with their isolated preview.
+Every preview is keyboard focusable and expands the exact canonical source on
+click, Enter or Space. A versioned MarkdownProfile now drives a shared extension
+derivation layer for YAML front matter, `[toc]`, GitHub alerts, footnotes,
+`$...$`, `$$...$$` and Mermaid. The editor consumes those ranges for reversible
+live previews, while Marked extensions and the DOMPurify boundary render the
+same constructs into safe HTML with TOC anchors and footnote backlinks. The
+1/10 MiB editor benchmark remains within budget. A canonical GFM table model
+now powers single-transaction row/column insertion, deletion and movement plus
+four alignment modes, with accessible UI controls and safe boundary rejection.
+Find/replace now has a localized application entry point with case, whole-word,
+regular-expression and replace-all coverage. The outline supports filtering and
+subtree folding, while cancellable document and selection statistics report word,
+character and line counts plus reading time. Persisted focus mode dims only
+viewport lines outside the active syntax block; typewriter mode recenters the
+canonical selection without editing it. Optional Markdown marker pairing wraps
+selections, skips closing markers and remains a single undoable transaction.
+The complete web gate passes with 106 unit tests, 25 Chromium scenarios and no
+1/10 MiB benchmark breaches. One continuous browser scenario drives hybrid
+authoring, recovery, save-as and HTML export through a Tauri IPC contract mock
+while asserting that every stage consumes the same canonical Markdown. The
+Windows Rust 1.98.0 format, Clippy and native test gates pass locally, including
+seven atomic-write, external-change, recovery, HTML-export and isolated-data-root tests. At that checkpoint, real-window and cross-platform validation were still pending. Cross-platform CI subsequently passed on the released revision; the remaining first-release manual work was retired by the maintainer on 2026-09-28.
 
-Exit gate: the documented single-file writing scenario can be completed in live
+Windows now also passes three embedded-WebDriver scenarios in the built Tauri
+WebView: continuous editing with exact latest-snapshot recovery after reload,
+real BOM/CRLF file saving through a Chinese path with external-change overwrite
+refusal, and typewriter-mode caret centering in a long document while the full
+source remains exact. Each run has isolated recovery/files and a Windows
+WebView profile. The test-only capability is inline in the separate build configuration,
+and CI checks that the normal build works without the optional plugin. Native
+CI covers all three targets and retains failure diagnostics. These tests use
+synthetic DOM input and intercept print; they do not certify OS IME input or native dialogs. Later cross-platform runs passed; incomplete manual evidence is retained as history. See
+[native acceptance](../tests/native/README.md).
+
+Checkpoint on 2026-09-06: the latest Web quality check and all 25 browser
+scenarios pass. A benchmark run alongside a Rust rebuild recorded 10 MiB
+dispatch-to-paint P95 of 544 ms against the 500 ms limit; an isolated rerun
+passed at 420.2 ms with no breaches, confirming resource contention caused the
+earlier result. After moving the test capability inline, the normal Cargo build,
+native test build and all three Windows continuous-run native scenarios pass on
+the final configuration. See [the pause checkpoint](M4_PROGRESS.md) before
+continuing.
+
+The same Windows run now also passes a two-phase process restart check: one
+application process persists exact Unicode Markdown and exits, then a newly
+launched process restores that source from the isolated native recovery store.
+The retired Windows system-IME and native-dialog checklist is defined in the
+[manual acceptance checklist](M4_WINDOWS_MANUAL_ACCEPTANCE.md). The dedicated
+`pnpm test:native:manual` launcher builds a non-WebDriver application identity,
+isolates application/WebView data, seeds a BOM+CRLF Chinese-path fixture and
+records artifact hashes without touching production notes or application data.
+
+Original exit criterion (historical): the documented single-file writing scenario can be completed in live
 preview without falling back to source mode, and every operation remains a
 reversible edit of canonical Markdown text.
 
 ## M5 — Folder, link and image workflows
+
+Status: **delivered and closed for 0.1.0**. Implemented since 2026-09-08: native explicit-root
+authorization, bounded recursive enumeration and watching,
+traversal/symlink/type guards and a filterable virtualized file list that opens
+nested Markdown into existing tabs. See [M5 progress](M5_PROGRESS.md) and
+[ADR 0008](adr/0008-authorized-folder-workspace.md). The planned code paths are
+implemented; the remaining first-release manual work was retired on 2026-09-28. Existing automated coverage remains in use.
+
+The mutation increment now creates Markdown documents and directories, and moves,
+renames or recursively copies entries with relative-path, existing-parent,
+symlink, bounded-traversal, partial-rollback and no-overwrite guards. Moving an
+open clean document also migrates its save capability and tab/recent path.
+Recoverable deletion now requires explicit confirmation and sends only closed
+entries to the system recycle bin; closing a tab releases exact-file authority,
+and both UI and native layers reject deleting an entry containing an open file.
+
+Fuzzy quick open now ranks Markdown paths from the authorized listing. Global
+search supports case, whole-word and regular-expression modes, streams bounded
+native batches, can be cancelled during traversal, ignores binary/oversized
+inputs and opens results at UTF-16-safe line/column positions. Root replacement
+or revocation cancels outstanding native searches.
+
+Modifier-click and `Mod-Enter` link navigation now resolve current-document
+headings, open percent-encoded local Markdown targets only through the active
+authorized root, and hand only `http`, `https` and `mailto` URLs to a scoped
+system opener. Unsupported schemes, path escapes, symlinks and non-Markdown
+targets are rejected.
+
+The first asset-import increment now selects AVIF/GIF/JPEG/PNG/WebP through the
+system picker, copies up to 64 MiB into root-level `assets` without overwriting,
+allocates deterministic suffixes for collisions, verifies source stability and
+inserts a percent-encoded document-relative Markdown reference as one undoable
+editor transaction. Local images are now resolved through a 16 MiB bounded,
+document-relative native read under the active authorized root. Clipboard and
+file drop ingestion reuse the same policy, validate binary signatures and
+insert successful batches in order. A bounded read-only workspace scan now
+reports missing or unpreviewable local inline image references, skips code and
+remote/data targets, and opens each result at its UTF-16-safe source position.
+Image move/rename now previews affected references, requires confirmation, then
+rescans and atomically rewrites only parsed target spans with external-change
+and rollback guards; referenced documents must be closed during the operation.
+Image recycle-bin deletion separately previews every remaining reference and
+requires the execution-time rescan to match that confirmed list exactly.
+Markdown document and directory moves now preview and atomically update links
+crossing the moved boundary, including relocated Markdown and image targets;
+internal links that move together remain stable, and no-op plans preserve the
+existing clean-open-tab relocation behavior.
+Single-image copy can now preserve the source while previewing and atomically
+switching confirmed references to a create-new destination.
+Bulk image consolidation copies each unique referenced image into a selected
+directory with deterministic no-overwrite names, then applies the exactly
+confirmed repository-wide reference plan with atomic rollback.
+Auto-save now defaults off and offers 2/5/10/30-second idle delays. It writes
+only named writable dirty documents through the existing fingerprint-checked
+atomic save path, leaves untitled drafts in recovery, and pauses a tab after any
+background failure until manual save resolves it.
 
 - Add an explicitly authorized folder workspace with a virtualized file tree,
   file operations and filesystem watching.
 - Add fuzzy quick open and cancellable cross-file search with bounded native
   traversal.
 - Support internal headings, local Markdown files and external URL navigation.
-- Add clipboard, drag/drop and picker image import; copy assets according to a
-  workspace policy and write portable relative links.
-- Add reference-aware image rename/move/copy and broken-link inspection.
-- Add conservative configurable auto-save that never bypasses external-change
-  fingerprints; retain recovery snapshots for untitled and dirty documents.
+- Keep picker, clipboard and drag/drop imports on the shared `assets` policy
+  and portable relative-link guarantees.
+- Broken-link inspection, reference-aware image move/copy and bulk
+  consolidation, plus document/directory move rewriting are complete.
+- Conservative configurable auto-save now retains fingerprint checks and
+  recovery snapshots for untitled or still-dirty documents.
 - Add an ADR and adversarial tests for authorized roots, path traversal, symbolic
   links, conflicts and partial failures.
 
-Exit gate: a real documentation repository with Chinese paths, nested Markdown
+Original exit criterion (historical): a real documentation repository with Chinese paths, nested Markdown
 files and local images can be searched, edited and recovered without data loss or
 access outside the approved root.
 
 ## M6 — Output fidelity, themes and manual distribution
 
+Status: **delivered and closed for 0.1.0**. Implemented since 2026-09-14: the shared-output slice separates the
+sanitized semantic body from the standalone HTML shell. The application now
+exports styled and unstyled HTML from the same Markdown profile and sanitizer;
+unstyled output omits presentation CSS and tightens its CSP accordingly. Print
+continues to use the styled form of that same pipeline. Relative local images in
+authorized workspace documents are resolved through the guarded native image
+boundary and embedded in all three derivatives; a failed read aborts before any
+output is written. KaTeX math is validated as native MathML, while Mermaid now
+reuses the strict live renderer and sanitized pure-SVG boundary; invalid formulas
+or diagrams fail before writing. A versioned benchmark now checks editor, styled
+HTML and print semantics on every platform and keeps reviewed Windows Chromium
+visual baselines for those three surfaces. The export panel also persists
+A4/Letter, portrait/landscape and 10/20/30 mm margin choices as a controlled
+`@page` rule without adding CSS to unstyled HTML. PNG export now rasterizes the
+same sanitized styled document at a persisted 1x or 2x scale, rejects remote
+images, enforces frame and pixel bounds, and passes its benchmark visual baseline
+plus native signature/size/atomic-write checks. Page-break controls now combine
+an undoable, Typora-compatible document marker with an optional persisted rule
+that starts later H1 sections and footnotes on a new printed page. Persisted PDF
+header/footer templates use Chromium page-margin boxes with safe document-title,
+current-page and total-page variables; a generated four-page PDF has passed
+first/last-page visual review. See [M6 progress](M6_PROGRESS.md).
+
+Windows WebView2 capability verification found that Chromium 152+ no longer
+applies native spelling markers to CodeMirror 6 editing hosts. A persisted,
+default-off fallback now lazily loads bundled US/UK English Hunspell dictionaries,
+checks only visible prose outside code/HTML/link destinations, and offers
+undoable corrections from the misspelling tooltip.
+
+The optional Pandoc DOCX adapter is now implemented as a bounded native
+integration: it sends only offline, sanitized unstyled HTML, detects whether the
+external binary is available, links to the official installation guide when it is
+missing, and runs conversion in `--sandbox` mode before atomic destination write.
+
+Local CSS files can now be installed as document themes, with rules scoped to
+the document in the editor and styled exports. A separate trusted-CSS setting
+requires an explicit acknowledgement. Hybrid mode also previews a conservative
+subset of inline and block HTML through the shared sanitizer. Unsafe tags and
+attributes remain visible as source; activating a preview restores the exact
+source range. A narrow-window forced-colors Chromium check now covers editor and
+panel containment plus keyboard access; incomplete Windows system display checks were retired on 2026-09-28. An automated axe audit also covers the main authoring surfaces,
+settings, export, hybrid previews, outline/search and dark theme; fixes to
+tablist structure, the page heading and editor scroll focus are in place.
+The workspace now uses version 0.1.0 throughout its manifests. An unsigned
+Windows x64 NSIS release-mode installer builds with the configured icon and
+executable metadata. Native WebView axe checks now cover the authorized folder
+workflow, creation and management forms, quick open and global search. A
+clean-commit release was subsequently published with its checksum and passing CI. The incomplete formal installed-package acceptance record is historical and is no longer a first-release blocker.
+
 - Use one rendering pipeline for live preview, styled/unstyled HTML, image and
   print/PDF output, including footnotes, TOC, alerts, math, Mermaid and local
   images.
-- Add useful PDF controls and an optional external Pandoc adapter for DOCX.
-- Add verified system spellcheck, installable scoped themes and an explicitly
-  trusted local-CSS option.
-- Render a safe subset of inline and block HTML while continuing to reject
-  scripts, event handlers and arbitrary iframe execution.
-- Complete automated accessibility checks and Windows keyboard, high-contrast,
-  zoom and narrow-window verification.
-- Replace placeholder versions, enable the Windows x64 bundle and follow
+- Keep the verified offline spellcheck, scoped theme and safe HTML contracts
+  under regression coverage.
+- Retain the native display acceptance checklist for optional targeted diagnosis; completing the first-release checklist is no longer planned.
+- Keep the Windows x64 bundle version and metadata aligned, then follow
   [Manual unsigned distribution](MANUAL_DISTRIBUTION.md) for local builds,
   checksums, smoke tests and manual upload.
 
-Exit gate: the benchmark document is structurally and visually consistent in the
+Original exit criterion (historical): the benchmark document is structurally and visually consistent in the
 editor, HTML, image and PDF outputs, and an unsigned Windows installer can be
 reproduced from a versioned commit and smoke-tested on a clean environment.
 Signing, updates and automated publication are explicitly not required.

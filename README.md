@@ -2,12 +2,12 @@
 
 MDEditor is a local-first Markdown desktop editor. Your Markdown text is the document: live formatting, previews and exports are derived from it without rewriting the source.
 
-**Project status:** Core editing is working. Advanced writing, workspace and export features are still undergoing native-app and release validation. Windows x64 is the first planned installer target; macOS and Linux are source and CI compatibility targets. See the [roadmap](docs/ROADMAP.md) and [platform support](docs/PLATFORM_SUPPORT.md) for details.
+**Project status:** [0.1.0 for Windows x64 is released](https://github.com/filexchen93/MDEditor/releases/tag/v0.1.0). The first-release development phase is closed; subsequent fixes and improvements are driven by actual user feedback. macOS and Linux remain source and CI compatibility targets. See the [post-release plan](docs/POST_RELEASE_PLAN.md), [roadmap](docs/ROADMAP.md) and [platform support](docs/PLATFORM_SUPPORT.md).
 
 ## What you can do
 
 - **Write and recover safely:** work in multiple tabs with independent undo histories; preserve UTF-8 BOM, line endings and final newlines; detect changes on disk; save atomically and recover unsaved work after a crash.
-- **Edit Markdown directly:** switch between source and hybrid views, use the formatting toolbar, find and replace text, navigate the outline, edit GFM tables and task lists, and use focus or typewriter mode.
+- **Edit Markdown directly:** use source, hybrid or split views, use the formatting toolbar, find and replace text, navigate the outline, edit GFM tables and task lists, and use focus or typewriter mode.
 - **Work with local files:** open individual documents or an explicitly authorized folder, search the workspace, follow local links and import images by file picker, paste or drag and drop.
 - **Preview and export:** render KaTeX, Mermaid and local images; export sanitized HTML and PNG; print or save as PDF; and optionally export DOCX through Pandoc. Offline US/UK English spellcheck is opt-in.
 
@@ -35,15 +35,16 @@ pnpm dev
 | `pnpm test:native`        | Run native Tauri/WebView tests                   |
 | `pnpm test:native:manual` | Launch the Windows manual acceptance app         |
 
-Native tests use isolated data directories. System IME, physical-keyboard and dialog checks still require manual acceptance; automated composition tests do not replace them. See the [contribution guide](CONTRIBUTING.md) for development checks.
+Native tests use isolated data directories. Automated composition tests do not establish system IME, physical-keyboard or native-dialog behavior. On 2026-09-28 the maintainer closed the first-release phase without completing the remaining manual acceptance checklist; it is retained for historical reference and optional targeted diagnosis. Automated checks remain required for relevant changes. See the [contribution guide](CONTRIBUTING.md).
 
 ## Distribution
 
-The planned downloadable package is an unsigned Windows x64 installer, built and uploaded manually with a SHA-256 checksum. Signing, built-in updates and automated publication are deferred. See the [manual distribution checklist](docs/MANUAL_DISTRIBUTION.md) before sharing a build.
+The [released Windows x64 installer](https://github.com/filexchen93/MDEditor/releases/tag/v0.1.0) is unsigned and includes a SHA-256 checksum. Future builds continue to be built and uploaded manually. Signing, built-in updates and automated publication are deferred. See the [0.1.0 release record](docs/RELEASE_NOTES_0.1.0.md) and [distribution checklist](docs/MANUAL_DISTRIBUTION.md).
 
 ## Project documents
 
 - [Roadmap](docs/ROADMAP.md) and [Typora capability plan](docs/TYPORA_PARITY_PLAN.md)
+- [Post-release plan](docs/POST_RELEASE_PLAN.md) and [feedback-entry proposal](docs/FEEDBACK_ENTRY_PROPOSAL.md)
 - [Architecture decisions](docs/adr) and [platform support](docs/PLATFORM_SUPPORT.md)
 - [Contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md)
 

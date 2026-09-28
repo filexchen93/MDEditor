@@ -68,6 +68,7 @@ interface NativeMockState {
   readonly recent: readonly string[];
   readonly commands: readonly string[];
   readonly confirmationMessages: readonly string[];
+  readonly externalUrls: readonly string[];
 }
 
 interface NativeAdapterMockOptions {
@@ -80,6 +81,7 @@ interface NativeAdapterMockOptions {
   readonly saveDocumentFailures?: number;
   readonly failWorkspaceImageRead?: boolean;
   readonly pandocAvailable?: boolean;
+  readonly failExternalUrlOpen?: boolean;
 }
 
 async function installNativeAdapterMock(
@@ -98,6 +100,7 @@ async function installNativeAdapterMock(
         recent: string[];
         commands: string[];
         confirmationMessages: string[];
+        externalUrls: string[];
       }
 
       const emptyState = (): MutableNativeMockState => ({
@@ -110,6 +113,7 @@ async function installNativeAdapterMock(
         recent: [],
         commands: [],
         confirmationMessages: [],
+        externalUrls: [],
       });
       const loadState = (): MutableNativeMockState => {
         try {
@@ -277,6 +281,9 @@ async function installNativeAdapterMock(
               case "plugin:app|identifier":
                 saveState(state);
                 return "io.github.filexchen93.mdeditor";
+              case "plugin:app|version":
+                saveState(state);
+                return "0.1.1";
               case "load_recovery_snapshot":
                 saveState(state);
                 return state.recovery;
@@ -367,7 +374,11 @@ async function installNativeAdapterMock(
                 };
               }
               case "plugin:opener|open_url":
+                state.externalUrls.push(args.url as string);
                 saveState(state);
+                if (options.failExternalUrlOpen) {
+                  throw new Error("System browser unavailable");
+                }
                 return null;
               case "import_workspace_image": {
                 createdWorkspaceEntries.push(
@@ -2261,7 +2272,7 @@ test("ARIA landmarks and disclosures support keyboard-only navigation", async ({
   await expect(more).toBeFocused();
 
   const settings = page.locator("details.settings-menu").first();
-  const settingsSummary = settings.locator("summary");
+  const settingsSummary = settings.locator(":scope > summary");
   await settingsSummary.click();
   const theme = page.getByLabel("主题", { exact: true });
   await theme.focus();
@@ -2321,7 +2332,7 @@ test("format toolbar grows with available width and menus close on outside click
   await more.locator(":scope > summary").click();
 
   const settings = page.locator("details.settings-menu").first();
-  await settings.locator("summary").click();
+  await settings.locator(":scope > summary").click();
   await expect(settings).toHaveAttribute("open", "");
   await page.getByRole("textbox", { name: "Markdown 源码编辑器" }).click();
   await expect(settings).not.toHaveAttribute("open", "");
@@ -2361,7 +2372,7 @@ test("narrow and forced-colors windows keep editor controls reachable", async ({
   ).toBeVisible();
 
   const settings = page.locator("details.settings-menu").first();
-  await settings.locator("summary").click();
+  await settings.locator(":scope > summary").click();
   const panel = settings.locator(".settings-panel");
   await expect(panel).toBeVisible();
   const bounds = await panel.boundingBox();
@@ -2370,7 +2381,7 @@ test("narrow and forced-colors windows keep editor controls reachable", async ({
   expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width);
   await expect(page.getByLabel("主题", { exact: true })).toBeVisible();
 
-  await settings.locator("summary").click();
+  await settings.locator(":scope > summary").click();
   const exportMenu = page.locator("details.export-menu");
   await exportMenu.locator("summary").click();
   const exportPanel = exportMenu.locator(".export-panel");
@@ -2993,16 +3004,192 @@ test("settings tabs and About remain usable at narrow widths", async ({
   await expect(appearance).toHaveAttribute("aria-selected", "false");
   await expect(page.getByRole("slider", { name: "字号" })).toBeVisible();
   await about.click();
+  await about.press("Tab");
+  const report = page.getByRole("button", { name: "报告问题" });
+  await expect(report).toBeFocused();
+  await report.press("Tab");
+  await expect(page.getByRole("button", { name: "提出建议" })).toBeFocused();
+  await page.locator(".feedback-information > summary").click();
   const versions = page.getByRole("textbox", { name: "版本与环境信息" });
   await expect(versions).toHaveValue(/MDEditor：/u);
-  await expect(versions).toHaveValue(/WebView2 \/ Edge：/u);
-  await expect(versions).toHaveValue(/中文输入法及版本：请手填/u);
+  await expect(versions).toHaveValue(/浏览器内核标识：Chromium/u);
+  await expect(versions).toHaveValue(/视图：混合/u);
+  await expect(page.getByRole("button", { name: "报告问题" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "提出建议" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "查看已知问题" }),
+  ).toBeVisible();
   const bounds = await page
     .locator("details.settings-menu > .settings-panel")
     .boundingBox();
   expect(bounds).not.toBeNull();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  expect(
+    await page
+      .locator("details.settings-menu > .settings-panel")
+      .evaluate((panel) => panel.scrollWidth <= panel.clientWidth),
+  ).toBe(true);
+  await page.screenshot({
+    path: test.info().outputPath("feedback-about-narrow.png"),
+  });
+});
+
+test("About feedback prefills native browser links and preserves dirty source and undo", async ({
+  page,
+}) => {
+  const initial = "我的稿件 private-document-token";
+  await installNativeAdapterMock(page, { startupMarkdown: initial });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          sessionStorage.setItem("feedback-copy", text);
+          return Promise.resolve();
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await expect.poll(() => readEditorSource(editor)).toBe(initial);
+  await editor.click();
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText("追加");
+  const source = `${initial}追加`;
+  await expect.poll(() => readEditorSource(editor)).toBe(source);
+  await page.getByText("设置", { exact: true }).click();
+  await page.getByRole("tab", { name: "关于" }).click();
+  const about = page.getByRole("tabpanel", { name: "关于 MDEditor" });
+  await expect(about).toContainText("MDEditor 0.1.1");
+  await expect(about).toContainText("提交需要登录");
+  await expect(page.locator(".feedback-information")).not.toHaveAttribute(
+    "open",
+  );
+  await about.getByRole("button", { name: "报告问题" }).click();
+  await expect(page.locator(".document-notice")).toContainText(
+    "已在浏览器打开反馈页面",
+  );
+  await about.getByRole("button", { name: "提出建议" }).click();
+  await about.getByRole("button", { name: "查看已知问题" }).click();
+  await about.getByRole("button", { name: "复制版本信息" }).click();
+  await expect(page.locator(".document-notice")).toContainText(
+    "版本与环境信息已复制",
+  );
+  const state = await readNativeMockState(page);
+  expect(state.externalUrls).toHaveLength(3);
+  const bug = new URL(state.externalUrls[0]!);
+  expect(bug.searchParams.get("template")).toBe("bug_report.yml");
+  expect(bug.searchParams.get("version")).toBe("0.1.1");
+  expect(bug.searchParams.get("environment")).toContain("视图：混合");
+  expect(bug.href).not.toContain("private-document-token");
+  expect(bug.href).not.toContain(encodeURIComponent("C:\\验收\\启动.md"));
+  expect(new URL(state.externalUrls[1]!).searchParams.get("template")).toBe(
+    "feature_request.yml",
+  );
+  expect(new URL(state.externalUrls[2]!).searchParams.get("q")).toBe(
+    "is:issue is:open label:bug",
+  );
+  expect(state.savedMarkdown).toBeNull();
+  expect(state.commands).not.toContain("export_html");
+  expect(state.commands).not.toContain("save_document");
+  const copied = await page.evaluate(() =>
+    sessionStorage.getItem("feedback-copy"),
+  );
+  expect(copied).toContain("MDEditor：0.1.1");
+  expect(copied).not.toContain("private-document-token");
+  await expect.poll(() => readEditorSource(editor)).toBe(source);
+  await page.getByText("设置", { exact: true }).click();
+  await editor.click();
+  await editor.press("ControlOrMeta+z");
+  await expect.poll(() => readEditorSource(editor)).toBe(initial);
+  await editor.press(redoShortcut);
+  await expect.poll(() => readEditorSource(editor)).toBe(source);
+});
+
+test("feedback browser and clipboard failures leave manually copyable information", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page, {
+    startupMarkdown: "保留这篇稿件",
+    failExternalUrlOpen: true,
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: () => Promise.reject(new Error("Clipboard unavailable")),
+      },
+    });
+  });
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await expect.poll(() => readEditorSource(editor)).toBe("保留这篇稿件");
+  await page.getByText("设置", { exact: true }).click();
+  await page.getByRole("tab", { name: "关于" }).click();
+  await page.getByRole("button", { name: "报告问题" }).click();
+  await expect(page.locator(".document-notice")).toContainText(
+    "无法打开反馈页面",
+  );
+  const link = page.getByRole("textbox", { name: "反馈链接", exact: true });
+  await expect(link).toBeVisible();
+  expect(new URL(await link.inputValue()).searchParams.get("version")).toBe(
+    "0.1.1",
+  );
+  await page.getByRole("button", { name: "复制反馈链接" }).click();
+  await expect(page.locator(".document-notice")).toContainText(
+    "请选中反馈链接手动复制",
+  );
+  await expect(link).toBeVisible();
+  await page.getByRole("button", { name: "复制版本信息" }).click();
+  await expect(page.locator(".document-notice")).toContainText(
+    "选中文本手动复制",
+  );
+  await expect(
+    page.getByRole("textbox", { name: "版本与环境信息" }),
+  ).toBeVisible();
+  await expect.poll(() => readEditorSource(editor)).toBe("保留这篇稿件");
+});
+
+test("browser development feedback opens a popup without an opener", async ({
+  page,
+}) => {
+  await page
+    .context()
+    .route("https://github.com/filexchen93/MDEditor/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: "<title>反馈测试</title>",
+      }),
+    );
+  await page.goto("/");
+  await page.getByText("设置", { exact: true }).click();
+  await page.getByRole("tab", { name: "关于" }).click();
+  const popupPromise = page.waitForEvent("popup");
+  await page.getByRole("button", { name: "报告问题" }).click();
+  const popup = await popupPromise;
+  await expect(popup).toHaveURL(/template=bug_report.yml/u);
+  expect(new URL(popup.url()).searchParams.get("version")).toBe("开发版");
+  expect(await popup.evaluate(() => window.opener === null)).toBe(true);
+  await popup.close();
+});
+
+test("blocked browser development popups provide a feedback link", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+  await page.goto("/");
+  await page.getByText("设置", { exact: true }).click();
+  await page.getByRole("tab", { name: "关于" }).click();
+  await page.getByRole("button", { name: "提出建议" }).click();
+  const link = page.getByRole("textbox", { name: "反馈链接", exact: true });
+  await expect(link).toBeVisible();
+  expect(new URL(await link.inputValue()).searchParams.get("template")).toBe(
+    "feature_request.yml",
+  );
 });
 
 test("split layout updates a right-side preview and keeps one mode selected", async ({

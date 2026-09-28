@@ -266,6 +266,31 @@ textarea {
   line-height: 1.55;
 }
 
+.feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.feedback-link-fallback {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.feedback-information {
+  min-width: 0;
+}
+
+.feedback-information summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.feedback-information textarea {
+  margin-top: 8px;
+}
+
 .export-panel {
   position: absolute;
   z-index: 10;

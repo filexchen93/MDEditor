@@ -55,6 +55,7 @@ import {
 
 import { renderSafeHtmlToPng } from "./image-export.js";
 import { prepareSafeHtmlForDocx } from "./docx-export.js";
+import { FeedbackControls } from "./feedback-controls.js";
 import {
   installDocumentTheme,
   installTrustedDocumentCss,
@@ -3533,42 +3534,12 @@ export function AppShell({
                 hidden={settingsSection !== "about"}
               >
                 <strong>MDEditor {appVersion}</strong>
-                <p>以下信息可用于填写 Windows 人工验收记录。</p>
-                <textarea
-                  aria-label="版本与环境信息"
-                  readOnly
-                  rows={12}
-                  value={[
-                    `MDEditor：${appVersion}`,
-                    "构建提交：请手填（可用 git rev-parse --short HEAD 查询）",
-                    `系统：${navigator.userAgent.match(/Windows NT [^;)]+/u)?.[0] ?? navigator.platform}（精确版本请用 winver 核对）`,
-                    "Windows 精确版本：请用 winver 核对后手填",
-                    `WebView2 / Edge：${navigator.userAgent.match(/Edg\/([\d.]+)/u)?.[1] ?? "未检测到"}`,
-                    `显示分辨率：${window.screen.width} × ${window.screen.height}`,
-                    `显示缩放：${Math.round(window.devicePixelRatio * 100)}%（请与 Windows 设置核对）`,
-                    `窗口内容尺寸：${window.innerWidth} × ${window.innerHeight} CSS 像素`,
-                    "Windows 对比度主题：请手填",
-                    `语言：${navigator.language}`,
-                    "中文输入法及版本：请手填",
-                    "键盘布局 / 实体键盘：请手填",
-                  ].join("\n")}
+                <FeedbackControls
+                  appVersion={appVersion}
+                  viewMode={viewLayout === "split" ? "split" : editorMode}
+                  openExternalUrl={documentAdapter?.openExternalUrl}
+                  onNotice={setNotice}
                 />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const information =
-                      document.querySelector<HTMLTextAreaElement>(
-                        "#settings-about textarea",
-                      )?.value;
-                    if (information === undefined) return;
-                    void navigator.clipboard.writeText(information).then(
-                      () => setNotice("版本与环境信息已复制。"),
-                      () => setNotice("无法自动复制，请选中文本手动复制。"),
-                    );
-                  }}
-                >
-                  复制版本信息
-                </button>
               </section>
             </div>
           </details>

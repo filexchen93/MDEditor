@@ -1,25 +1,26 @@
-name: Feature request
-description: Propose an improvement within the current roadmap
+name: 提出建议
+description: 描述使用中的困难和你希望得到的改进
 title: "[Feature]: "
 labels: [enhancement]
 body:
   - type: textarea
     id: problem
     attributes:
-      label: User problem
-      description: Describe the workflow or failure, not only a preferred implementation.
+      label: 使用困难
+      description: 在什么场景下遇到了哪些不便？
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed outcome
+      label: 希望达到的结果
+      description: 这项改进将如何帮助你完成操作？
     validations:
       required: true
   - type: textarea
     id: fidelity
     attributes:
-      label: Source fidelity and safety impact
-      description: Could this change source text, filesystem access, rendering trust, selections or IME behavior?
+      label: 其他说明（可选）
+      description: 可补充示例、相关反馈或对文档内容、文件操作的影响。
     validations:
-      required: true
+      required: false

@@ -47,9 +47,13 @@ test("file, settings and export disclosures pass automated accessibility audit",
   await fileMenu.locator("summary").click();
 
   const settings = page.locator("details.settings-menu").first();
-  await settings.locator("summary").click();
+  await settings.locator(":scope > summary").click();
   await expectAccessible(page);
-  await settings.locator("summary").click();
+  await page.getByRole("tab", { name: "关于" }).click();
+  await expectAccessible(page);
+  await page.locator(".feedback-information > summary").click();
+  await expectAccessible(page);
+  await settings.locator(":scope > summary").click();
 
   const exportMenu = page.locator("details.export-menu");
   await exportMenu.locator("summary").click();
@@ -109,11 +113,11 @@ test("dark document theme passes automated accessibility audit", async ({
 }) => {
   await page.goto("/");
   const settings = page.locator("details.settings-menu").first();
-  await settings.locator("summary").click();
+  await settings.locator(":scope > summary").click();
   await page
     .getByRole("combobox", { name: "主题", exact: true })
     .selectOption("dark");
-  await settings.locator("summary").click();
+  await settings.locator(":scope > summary").click();
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-theme",
     "dark",

@@ -4,10 +4,7 @@ This project is licensed under GPL-3.0-only. Builds are created locally and
 uploaded manually. Code signing, automatic updates and an automated release
 pipeline are intentionally deferred.
 
-Packaging is a delivery checklist, not the active product-development priority.
-Unless an installer is immediately needed for testing, complete the Markdown
-authoring, workspace and output milestones in the roadmap before spending time on
-package polish.
+Windows x64 [0.1.0 is released](https://github.com/filexchen93/MDEditor/releases/tag/v0.1.0). On 2026-09-28 the maintainer closed the first-release phase and stopped its remaining manual acceptance work. Subsequent releases are driven by user reports; automated checks, artifact provenance and checksums remain part of the delivery process. See the [post-release plan](POST_RELEASE_PLAN.md).
 
 ## Current distribution target
 
@@ -20,15 +17,18 @@ package polish.
 Unsigned installers can produce SmartScreen or unknown-publisher warnings. Every
 download page must state this clearly and link back to the exact source commit.
 
-## One-time packaging work still required
+## Packaging preparation
 
-1. Choose the initial public version and keep the root, desktop, Cargo and Tauri
-   versions consistent.
-2. Enable the selected Windows bundle target in `apps/desktop/src-tauri/tauri.conf.json`.
-3. Add application icons and verify displayed product, publisher and version
-   metadata.
-4. Record the exact output paths produced by `pnpm desktop build` once the first
-   successful package has been generated.
+The initial version is `0.1.0` in the workspace packages, Cargo and Tauri
+configuration. The production Tauri configuration enables the Windows x64 NSIS
+target and includes the application icon. A Windows release-mode bundle has been
+built at
+`apps/desktop/src-tauri/target/release/bundle/nsis/MDEditor_0.1.0_x64-setup.exe`.
+Its executable reports product `MDEditor`, company `MDEditor contributors` and
+version `0.1.0`; the unsigned installer reports product and version
+`MDEditor 0.1.0`.
+
+The original dirty-worktree bundle was packaging evidence only. The published 0.1.0 artifact instead comes from source commit `8aa38382dafb84deaab594cfd733e7fa06d6d0e0`, with its checksum and successful CI recorded in [the release record](RELEASE_NOTES_0.1.0.md). Incomplete formal installed-package and system-input/display checklists remain historical observations; they are not recorded as passed and are no longer outstanding first-release tasks.
 
 ## Checklist for every manually shared build
 
@@ -38,17 +38,12 @@ download page must state this clearly and link back to the exact source commit.
 4. Run the Rust formatting, Clippy and test gates documented in
    `CONTRIBUTING.md`.
 5. Build the installer with `pnpm desktop build`.
-6. Install it in a clean or disposable Windows environment and verify:
-   - launch and create a new document;
-   - open, edit, save and save-as with Chinese paths and content;
-   - UTF-8 BOM, LF/CRLF and final-newline preservation;
-   - recovery after closing an unsaved draft;
-   - HTML export and print/PDF entry;
-   - uninstall without deleting user documents.
+6. Review the automated results and document any known issue relevant to the build. Use targeted real-user reproduction when a reported problem needs it; do not require completion of the retired first-release manual checklist.
 7. Generate a SHA-256 checksum, for example with
    `Get-FileHash -Algorithm SHA256 <installer>` on Windows.
 8. Write short release notes containing the version, commit hash, supported
    platform, important changes, known limitations and unsigned-build warning.
+   Use the [0.1.0 release record](RELEASE_NOTES_0.1.0.md) as a reference and include only evidence for the exact shared build. Do not turn cancelled or incomplete checks into passing results.
 9. Upload the installer, checksum and release notes manually.
 10. Download the uploaded artifact once and verify its checksum before sharing the
     link.

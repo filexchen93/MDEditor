@@ -1,42 +1,57 @@
-name: Bug report
-description: Report reproducible incorrect behavior
+name: 报告问题
+description: 描述遇到的问题，帮助我们定位和修复
 title: "[Bug]: "
 labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: Do not report security vulnerabilities here; follow SECURITY.md.
+      value: 请勿上传含私人内容的文档或截图。安全漏洞请按 SECURITY.md 的说明私下报告。
   - type: textarea
     id: summary
     attributes:
-      label: Summary
-      description: What happened, and what did you expect?
+      label: 问题描述
+      description: 实际发生了什么？你希望发生什么？
     validations:
       required: true
   - type: textarea
     id: reproduce
     attributes:
-      label: Reproduction
-      description: Include the smallest safe Markdown sample and exact steps.
+      label: 复现步骤
+      description: 请按顺序描述操作；可附脱敏的最小 Markdown 样例。
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Version or commit
+      label: 应用版本
+      description: 可在“设置 → 关于”查看并复制版本信息。
     validations:
       required: true
   - type: dropdown
     id: platform
     attributes:
-      label: Platform
+      label: 平台
       options: [Windows, macOS, Linux, Browser development shell]
     validations:
       required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 版本与环境信息
+      description: 应用入口会预填；也可粘贴“复制版本信息”的内容，按需补充 Windows 或输入法版本。
+    validations:
+      required: false
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 截图或最小样例（可选）
+      description: 可在此主动添加截图或脱敏样例。
+    validations:
+      required: false
   - type: checkboxes
     id: safety
     attributes:
-      label: Document safety
+      label: 隐私确认
       options:
-        - label: I kept a backup and removed private content from the report.
+        - label: 我已移除本次反馈中包含的私人信息。
           required: true
