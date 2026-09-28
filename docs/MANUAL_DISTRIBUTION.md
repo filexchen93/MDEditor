@@ -6,6 +6,8 @@ pipeline are intentionally deferred.
 
 Windows x64 [0.1.0 is released](https://github.com/filexchen93/MDEditor/releases/tag/v0.1.0). On 2026-09-28 the maintainer closed the first-release phase and stopped its remaining manual acceptance work. Subsequent releases are driven by user reports; automated checks, artifact provenance and checksums remain part of the delivery process. See the [post-release plan](POST_RELEASE_PLAN.md).
 
+The current public Windows x64 release is [0.1.1](RELEASE_NOTES_0.1.1.md), built from clean source commit `213524ecddf368113f2ad3782e297954e5900e6e`. Its uploaded installer and checksum were downloaded again and verified. The 0.2.0 source work is a separate experience iteration and is not yet a public installer release.
+
 ## Current distribution target
 
 - Primary artifact: unsigned Windows x64 installer.
