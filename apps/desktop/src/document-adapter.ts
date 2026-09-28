@@ -210,6 +210,13 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       );
     },
 
+    async revealDocumentImage(documentPath, target, workspaceRoot) {
+      await invoke("reveal_document_image", {
+        documentPath,
+        target,
+        workspaceRoot: workspaceRoot ?? null,
+      });
+    },
     async readDocumentImage(documentPath, target) {
       const response = await invoke<{ readonly dataUrl: string }>(
         "read_document_image",

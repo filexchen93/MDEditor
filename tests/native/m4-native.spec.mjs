@@ -174,7 +174,7 @@ async function expectNativeAccessible(surface) {
   assert.deepEqual(violations, [], `${surface} has accessibility violations`);
 }
 
-describe("M4 native Tauri acceptance", () => {
+describe("Native Tauri workflows", () => {
   afterEach(async function () {
     if (this.currentTest?.state !== "failed") return;
     const directory = process.env.MDEDITOR_NATIVE_RUN_DIR;
@@ -715,6 +715,53 @@ describe("M4 native Tauri acceptance", () => {
     assert.match(await result.getText(), /中文 指南\/下一步\.md/u);
     await result.click();
     await waitForSource(editor, editedSource);
+  });
+
+  it("uses the command palette and undoable image description controls in the real WebView", async () => {
+    await openFileMenu();
+    await exactButton("新建").then((button) => button.click());
+    await exactButton("源码").then((button) => button.click());
+    const editor = await $(
+      '.editor-document-host:not([hidden]) [role="textbox"][aria-label="Markdown 源码编辑器"]',
+    );
+    await replaceEditorSource(editor, "中文正文");
+    await browser.keys([primaryModifier, "a"]);
+    await exactButton("命令").then((button) => button.click());
+    await $("dialog.command-palette input").setValue("粗体");
+    await exactButton("格式：粗体").then((button) => button.click());
+    await waitForSource(editor, "**中文正文**");
+    await dispatchEditorShortcut(editor, "z");
+    await waitForSource(editor, "中文正文");
+    await replaceEditorSource(editor, "![原图](old.png)");
+    await exactButton("命令").then((button) => button.click());
+    await $("dialog.command-palette input").setValue("图片：编辑");
+    await exactButton("图片：编辑当前图片").then((button) => button.click());
+    await $("dialog.image-operations").waitForDisplayed();
+    await expectNativeAccessible("image operations");
+    await $('dialog.image-operations input[aria-label="图片描述"]').setValue(
+      "新描述",
+    );
+    await exactButton("应用修改").then((button) => button.click());
+    await waitForSource(editor, "![新描述](old.png)");
+    await waitForRecoverySource("![新描述](old.png)");
+    await dispatchEditorShortcut(editor, "z");
+    await waitForSource(editor, "![原图](old.png)");
+    await exactButton("双栏").then((button) => button.click());
+    await browser.waitUntil(() =>
+      browser.execute(() => {
+        const preview = document.querySelector(
+          'iframe[title="Markdown 实时预览"]',
+        );
+        return (
+          preview?.contentDocument?.querySelector("[data-md-source-line]") !==
+            null &&
+          preview?.contentDocument?.querySelector("[data-md-source-line]") !==
+            undefined
+        );
+      }),
+    );
+    await exactButton("源码").then((button) => button.click());
+    await waitForSource(editor, "![原图](old.png)");
   });
 
   it("audits real workspace, document and search views for accessibility", async () => {

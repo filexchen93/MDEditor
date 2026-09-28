@@ -426,6 +426,9 @@ async function installNativeAdapterMock(
                   dataUrl:
                     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
                 };
+              case "reveal_document_image":
+                saveState(state);
+                return null;
               case "read_workspace_image":
                 saveState(state);
                 if (options.failWorkspaceImageRead) {
@@ -4362,6 +4365,235 @@ test("HTML and print exports are sanitized derivatives and preserve editor state
     page.getByText("已打开系统打印，可选择另存为 PDF"),
   ).toBeVisible();
   await expect.poll(() => readEditorSource(editor)).toBe(source);
+});
+
+test("command palette searches, formats the preserved selection and supports undo", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await editor.fill("中文正文");
+  await editor.press("ControlOrMeta+A");
+  await page.keyboard.press("ControlOrMeta+Shift+p");
+  const palette = page.getByRole("dialog", { name: "命令面板" });
+  await expect(palette).toBeVisible();
+  const search = palette.getByRole("searchbox", { name: "搜索命令" });
+  await search.fill("does-not-exist");
+  await expect(palette.getByRole("status")).toHaveText("没有匹配的命令");
+  await search.fill("保存");
+  await expect(
+    palette.getByRole("button", { name: /文件：保存/u }),
+  ).toBeDisabled();
+  await search.fill("bold");
+  await search.press("ArrowDown");
+  await expect(
+    palette.getByRole("button", { name: "格式：粗体", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(palette).toHaveCount(0);
+  await expect.poll(() => readEditorSource(editor)).toBe("**中文正文**");
+  await editor.press("ControlOrMeta+z");
+  await expect.poll(() => readEditorSource(editor)).toBe("中文正文");
+  await page.getByRole("button", { name: "命令", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeFocused();
+});
+
+test("personal dictionary persists by language and tooltip additions preserve source", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await editor.fill("quuxword wrng");
+  const settings = page.locator(
+    ".titlebar-actions > .settings-menu:not(.export-menu)",
+  );
+  await settings.locator(":scope > summary").click();
+  await page.getByRole("tab", { name: "编辑", exact: true }).click();
+  await page.getByRole("checkbox", { name: "拼写检查（离线）" }).check();
+  await page.locator(".personal-dictionary > summary").click();
+  await page.getByRole("textbox", { name: "个人词典词语" }).fill("Quuxword");
+  await page.getByRole("button", { name: "添加词语", exact: true }).click();
+  await settings.locator(":scope > summary").click();
+  await expect(page.locator(".cm-spelling-error")).toHaveCount(1);
+  await page.locator(".cm-spelling-error").hover();
+  await page.getByRole("button", { name: "加入个人词典", exact: true }).click();
+  await expect(page.locator(".cm-spelling-error")).toHaveCount(0);
+  await expect.poll(() => readEditorSource(editor)).toBe("quuxword wrng");
+  await settings.locator(":scope > summary").click();
+  await page
+    .getByRole("combobox", { name: "拼写检查语言" })
+    .selectOption("en-GB");
+  await settings.locator(":scope > summary").click();
+  await expect(page.locator(".cm-spelling-error")).toHaveCount(2);
+  await page.reload();
+  await settings.locator(":scope > summary").click();
+  await page.getByRole("tab", { name: "编辑", exact: true }).click();
+  await page
+    .getByRole("combobox", { name: "拼写检查语言" })
+    .selectOption("en-US");
+  await page.locator(".personal-dictionary > summary").click();
+  await expect(
+    page.getByRole("button", { name: "移除词语 quuxword", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "移除词语 quuxword", exact: true })
+    .click();
+  await settings.locator(":scope > summary").click();
+  await editor.fill("quuxword wrng");
+  await expect(page.locator(".cm-spelling-error")).toHaveCount(1);
+});
+
+test("split preview maps safe source blocks and synchronizes scroll in both directions without editing", async ({
+  page,
+}) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  const source = Array.from(
+    { length: 100 },
+    (_, index) =>
+      `## 段落 ${index + 1}\n\n第 ${index + 1} 段正文。${"长篇中文内容。".repeat(8)}\n`,
+  ).join("\n");
+  await editor.fill(source);
+  await editor.press("ControlOrMeta+Home");
+  await page.getByRole("radio", { name: "双栏", exact: true }).click();
+  const iframe = page.locator('iframe[title="Markdown 实时预览"]');
+  const preview = page.frameLocator('iframe[title="Markdown 实时预览"]');
+  await expect(preview.locator("[data-md-source-line]")).toHaveCount(200);
+  await expect(iframe).toHaveAttribute("sandbox", "allow-same-origin");
+  const scroller = page.locator(
+    ".editor-document-host:not([hidden]) .cm-scroller",
+  );
+  await scroller.evaluate((element) => {
+    element.scrollTop = 2500;
+  });
+  await expect
+    .poll(() =>
+      iframe.evaluate(
+        (element) =>
+          (element as HTMLIFrameElement).contentDocument!.scrollingElement!
+            .scrollTop,
+      ),
+    )
+    .toBeGreaterThan(1500);
+  const before = await scroller.evaluate((element) => element.scrollTop);
+  await iframe.evaluate((element) => {
+    (
+      element as HTMLIFrameElement
+    ).contentDocument!.scrollingElement!.scrollTop = 700;
+  });
+  await expect
+    .poll(() => scroller.evaluate((element) => element.scrollTop))
+    .toBeLessThan(before - 200);
+  await page.getByRole("checkbox", { name: "同步滚动", exact: true }).uncheck();
+  await iframe.evaluate((element) => {
+    (
+      element as HTMLIFrameElement
+    ).contentDocument!.scrollingElement!.scrollTop = 1600;
+  });
+  await expect
+    .poll(() =>
+      iframe.evaluate(
+        (element) =>
+          (element as HTMLIFrameElement).contentDocument!.scrollingElement!
+            .scrollTop,
+      ),
+    )
+    .toBe(1600);
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
+  await page.getByRole("radio", { name: "双栏", exact: true }).click();
+  await expect
+    .poll(() =>
+      iframe.evaluate(
+        (element) =>
+          (element as HTMLIFrameElement).contentDocument?.scrollingElement
+            ?.scrollTop ?? 0,
+      ),
+    )
+    .toBeGreaterThan(1500);
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
+  await editor.focus();
+  await editor.press("ControlOrMeta+A");
+  await editor.press("ControlOrMeta+c");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    source,
+  );
+});
+
+test("image operations edit and replace a single reference, reveal its file, and undo", async ({
+  page,
+}) => {
+  const source = '# 单文件\n\n![原图](assets/old.png "保留标题")\n\n结尾正文';
+  await installNativeAdapterMock(page, { startupMarkdown: source });
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await expect(page.locator(".cm-md-image-widget img")).toBeVisible();
+  await page.locator(".cm-md-image-widget").click({ button: "right" });
+  const dialog = page.getByRole("dialog", { name: "图片操作" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("textbox", { name: "图片描述" }).fill("中文新描述");
+  await dialog.getByRole("button", { name: "应用修改", exact: true }).click();
+  await expect
+    .poll(() => readEditorSource(editor))
+    .toBe(source.replace("原图", "中文新描述"));
+  await editor.press("ControlOrMeta+z");
+  await expect.poll(() => readEditorSource(editor)).toBe(source);
+  await editor.press("ControlOrMeta+End");
+  await page.locator(".cm-md-image-widget").click({ button: "right" });
+  await dialog
+    .getByRole("button", { name: "在文件夹中显示", exact: true })
+    .click();
+  await expect
+    .poll(async () => (await readNativeMockState(page)).commands)
+    .toContain("reveal_document_image");
+  await dialog
+    .getByRole("button", { name: "选择替换图片…", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  await expect
+    .poll(() => readEditorSource(editor))
+    .toContain('![原图](assets/%E6%9C%AC%E5%9C%B0%E5%9B%BE.png "保留标题")');
+  await editor.press("ControlOrMeta+z");
+  await expect.poll(() => readEditorSource(editor)).toBe(source);
+  expect((await readNativeMockState(page)).savedMarkdown).toBeNull();
+});
+
+test("preview source map sanitizes hostile HTML and keeps exports free of mapping metadata", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page);
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await editor.fill(
+    '# 中文\n\n<div data-md-source-line="999" onclick="alert(1)">原始 HTML</div>\n\n<script>parent.document.body.dataset.compromised="yes"</script>\n\n正文[^a]\n\n[^a]: 注释',
+  );
+  await page.getByRole("radio", { name: "双栏", exact: true }).click();
+  const preview = page.frameLocator('iframe[title="Markdown 实时预览"]');
+  await expect(
+    preview.getByRole("heading", { name: "中文", exact: true }),
+  ).toBeVisible();
+  await expect(
+    preview.locator("[onclick], [data-md-source-line='999']"),
+  ).toHaveCount(0);
+  await expect(preview.locator("body script")).toHaveCount(0);
+  await expect(preview.locator(".md-footnotes")).toContainText("注释");
+  expect(
+    await page.locator("body").getAttribute("data-compromised"),
+  ).toBeNull();
+  await page.locator("details.export-menu > summary").click();
+  await page
+    .getByRole("button", { name: "导出带样式 HTML", exact: true })
+    .click();
+  await expect
+    .poll(async () => (await readNativeMockState(page)).exportedHtml)
+    .not.toBeNull();
+  const html = new TextDecoder().decode(
+    new Uint8Array((await readNativeMockState(page)).exportedHtml!),
+  );
+  expect(html).not.toMatch(/data-md-source|md-preview-block|onclick|<script/iu);
 });
 
 test("M6 benchmark stays structurally and visually aligned across output surfaces", async ({

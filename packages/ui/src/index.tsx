@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useCallback,
   useMemo,
   useReducer,
   useRef,
@@ -31,12 +32,17 @@ import {
 import {
   createSourceEditor,
   deriveOutlineView,
+  MAX_CUSTOM_WORDS,
+  normalizeCustomWord,
+  parseCustomWords,
   type ComplexBlockRenderers,
   type DocumentStatistics,
   type EditorMode,
   type MarkdownFormatCommand,
   type OutlineItem,
   type SourceEditor,
+  type MarkdownImageTarget,
+  type SourceScrollAnchor,
   type TableEditCommand,
 } from "@mdeditor/editor-core";
 import {
@@ -56,6 +62,11 @@ import {
 import { renderSafeHtmlToPng } from "./image-export.js";
 import { prepareSafeHtmlForDocx } from "./docx-export.js";
 import { FeedbackControls } from "./feedback-controls.js";
+import { CommandPalette } from "./command-palette.js";
+import type { AppCommand } from "./command-model.js";
+import { ImageOperations } from "./image-operations.js";
+import { PersonalDictionary } from "./personal-dictionary.js";
+import { SplitPreview } from "./split-preview.js";
 import {
   installDocumentTheme,
   installTrustedDocumentCss,
@@ -94,6 +105,7 @@ const shortcutNames: Readonly<Record<ShortcutAction, string>> = {
   saveDocumentAs: "另存为",
   toggleMode: "切换模式",
   toggleOutline: "切换大纲",
+  commandPalette: "命令面板",
 };
 
 const WORKSPACE_IMAGE_EXTENSIONS = [
@@ -392,13 +404,9 @@ export function AppShell({
   const imageImportBusy = useRef(false);
   const nativeImageDropQueue = useRef<Promise<void>>(Promise.resolve());
   const activateMarkdownLinkRef = useRef(activateMarkdownLink);
-  activateMarkdownLinkRef.current = activateMarkdownLink;
   const resolveWorkspaceImageRef = useRef(resolveWorkspaceImage);
-  resolveWorkspaceImageRef.current = resolveWorkspaceImage;
   const importWorkspaceImageFilesRef = useRef(importWorkspaceImageFiles);
-  importWorkspaceImageFilesRef.current = importWorkspaceImageFiles;
   const importNativeDroppedImageRef = useRef(importNativeDroppedImage);
-  importNativeDroppedImageRef.current = importNativeDroppedImage;
   const pendingTexts = useRef(
     new Map<string, string>([[initialDocument.session.id, ""]]),
   );
@@ -454,7 +462,32 @@ export function AppShell({
   const [trustedCssAcknowledged, setTrustedCssAcknowledged] = useState(false);
   const [editorMode, setEditorMode] = useState<EditorMode>("hybrid");
   const [viewLayout, setViewLayout] = useState<"single" | "split">("single");
+  const changeViewLayout = useCallback((next: "single" | "split") => {
+    const sourceEditor = editor.current;
+    const anchor = sourceEditor?.getScrollAnchor();
+    setViewLayout(next);
+    if (anchor !== undefined)
+      window.requestAnimationFrame(() =>
+        window.requestAnimationFrame(() =>
+          sourceEditor?.scrollToAnchor(anchor),
+        ),
+      );
+  }, []);
   const [splitPreviewHtml, setSplitPreviewHtml] = useState("");
+  const [splitPreviewIdentity, setSplitPreviewIdentity] = useState<{
+    documentId: string;
+    revision: number;
+  } | null>(null);
+  const [previewPositions] = useState(
+    () => new Map<string, SourceScrollAnchor>(),
+  );
+  const getSourceEditor = useCallback(() => editor.current, []);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [imageOperations, setImageOperations] = useState<{
+    documentId: string;
+    target: MarkdownImageTarget;
+  } | null>(null);
+  const addCustomWordRef = useRef<(word: string) => boolean>(() => false);
   const [splitPreviewError, setSplitPreviewError] = useState<string | null>(
     null,
   );
@@ -798,6 +831,15 @@ export function AppShell({
         markdownAutoPair: settingsRef.current.markdownAutoPair,
         spellcheckEnabled: settingsRef.current.spellcheckEnabled,
         spellcheckLanguage: settingsRef.current.spellcheckLanguage,
+        customWords:
+          settingsRef.current.customWords[
+            settingsRef.current.spellcheckLanguage
+          ],
+        onAddCustomWord: (word) => {
+          addCustomWordRef.current(word);
+        },
+        onImageContextMenu: (target) =>
+          setImageOperations({ documentId: activeDocumentId, target }),
         complexRenderers,
         onTextChange: (text) => {
           if (
@@ -835,6 +877,13 @@ export function AppShell({
         markdownAutoPair: settingsRef.current.markdownAutoPair,
         spellcheckEnabled: settingsRef.current.spellcheckEnabled,
         spellcheckLanguage: settingsRef.current.spellcheckLanguage,
+        customWords:
+          settingsRef.current.customWords[
+            settingsRef.current.spellcheckLanguage
+          ],
+        onAddCustomWord: (word) => {
+          addCustomWordRef.current(word);
+        },
       });
     }
     workspaceEditor.host.hidden = false;
@@ -887,6 +936,10 @@ export function AppShell({
       markdownAutoPair: settings.markdownAutoPair,
       spellcheckEnabled: settings.spellcheckEnabled,
       spellcheckLanguage: settings.spellcheckLanguage,
+      customWords: settings.customWords[settings.spellcheckLanguage],
+      onAddCustomWord: (word) => {
+        addCustomWordRef.current(word);
+      },
     });
   }, [
     activeDocumentId,
@@ -897,6 +950,7 @@ export function AppShell({
     settings.markdownAutoPair,
     settings.spellcheckEnabled,
     settings.spellcheckLanguage,
+    settings.customWords,
     settings.typewriterMode,
   ]);
 
@@ -943,8 +997,54 @@ export function AppShell({
   }, [activeDocumentId, recoveryReady]);
 
   function updateSettings(next: AppSettings) {
+    settingsRef.current = next;
     saveAppSettings(next);
     setSettings(next);
+  }
+
+  function addCustomWord(value: string): boolean {
+    const current = settingsRef.current;
+    const word = normalizeCustomWord(value);
+    if (word === null) {
+      setNotice("请输入不超过 64 个字符的英文词语，可包含英文撇号。");
+      return false;
+    }
+    const words = current.customWords[current.spellcheckLanguage];
+    if (words.includes(word)) {
+      setNotice(`“${word}”已在个人词典中。`);
+      return true;
+    }
+    if (words.length >= MAX_CUSTOM_WORDS) {
+      setNotice(
+        `个人词典最多保存 ${MAX_CUSTOM_WORDS} 个词语，请先移除不再使用的词语。`,
+      );
+      return false;
+    }
+    updateSettings({
+      ...current,
+      customWords: {
+        ...current.customWords,
+        [current.spellcheckLanguage]: parseCustomWords([...words, word]),
+      },
+    });
+    setNotice(
+      `已将“${word}”加入${current.spellcheckLanguage === "en-US" ? "美式" : "英式"}英语个人词典。`,
+    );
+    return true;
+  }
+
+  function removeCustomWord(word: string) {
+    const current = settingsRef.current;
+    updateSettings({
+      ...current,
+      customWords: {
+        ...current.customWords,
+        [current.spellcheckLanguage]: current.customWords[
+          current.spellcheckLanguage
+        ].filter((candidate) => candidate !== word),
+      },
+    });
+    setNotice(`已移除个人词语“${word}”。`);
   }
 
   function updateShortcut(action: ShortcutAction, shortcut: string) {
@@ -1335,15 +1435,17 @@ export function AppShell({
     return decoded;
   }
 
-  acceptExternalDocumentRef.current = (event) => {
-    if (event.kind === "error") {
-      setNotice(`无法打开“${getDocumentName(event.path)}”：${event.message}`);
-      return;
-    }
-    acceptOpenedDocument(event.document);
-    refreshRecentDocuments();
-    setNotice(`已打开：${event.document.path}`);
-  };
+  useEffect(() => {
+    acceptExternalDocumentRef.current = (event) => {
+      if (event.kind === "error") {
+        setNotice(`无法打开“${getDocumentName(event.path)}”：${event.message}`);
+        return;
+      }
+      acceptOpenedDocument(event.document);
+      refreshRecentDocuments();
+      setNotice(`已打开：${event.document.path}`);
+    };
+  });
 
   useEffect(() => {
     if (!documentAdapter || !recoveryReady) return;
@@ -1813,7 +1915,43 @@ export function AppShell({
     }
   }
 
-  async function importFolderImage(): Promise<boolean> {
+  async function revealCurrentImage(
+    target: MarkdownImageTarget,
+  ): Promise<void> {
+    if (
+      documentAdapter === undefined ||
+      session.path === null ||
+      target.source === null
+    )
+      return;
+    const workspaceRoot =
+      folderWorkspace !== null &&
+      folderWorkspace.entries.some(
+        (entry) =>
+          entry.kind === "file" &&
+          pathIsWithinWorkspaceEntry(
+            session.path!,
+            folderWorkspace.root,
+            entry.relativePath,
+          ),
+      )
+        ? folderWorkspace.root
+        : undefined;
+    try {
+      await documentAdapter.revealDocumentImage(
+        session.path,
+        target.source,
+        workspaceRoot,
+      );
+      setNotice("已在文件夹中显示图片。");
+    } catch (error) {
+      setNotice(`定位图片失败：${getErrorMessage(error)}`);
+    }
+  }
+
+  async function importFolderImage(
+    replaceTarget?: MarkdownImageTarget,
+  ): Promise<boolean> {
     if (!documentAdapter || busy || session.path === null || session.readOnly) {
       setNotice("请先保存并打开一个可编辑的 Markdown 文档。");
       return false;
@@ -1848,12 +1986,18 @@ export function AppShell({
         return false;
       }
       if (
-        !sourceEditor.insertImageReference(
-          imported.markdownPath,
-          imported.suggestedAlt,
-        )
+        !(replaceTarget === undefined
+          ? sourceEditor.insertImageReference(
+              imported.markdownPath,
+              imported.suggestedAlt,
+            )
+          : sourceEditor.editImage(
+              replaceTarget,
+              replaceTarget.alt,
+              imported.markdownPath,
+            ))
       ) {
-        throw new Error("无法在当前只读文档中插入图片引用");
+        throw new Error("图片源码已变化或文档不可编辑，请重新选择图片后操作");
       }
       if (sourceEntry !== undefined && folderWorkspace !== null) {
         const refreshed = await documentAdapter.refreshWorkspace(
@@ -1862,6 +2006,7 @@ export function AppShell({
         setFolderWorkspace(refreshed);
       }
       setNotice(`已导入图片：${imported.relativePath}`);
+      if (replaceTarget !== undefined) setImageOperations(null);
       return true;
     } catch (error) {
       setNotice(`导入图片失败：${getErrorMessage(error)}`);
@@ -2796,11 +2941,17 @@ export function AppShell({
 
   async function createCurrentExport(
     style: HtmlExportStyle = "styled",
+    preview = false,
   ): Promise<{ html: string; suggestedName: string }> {
     const sourceEditor = editor.current;
     if (sourceEditor === null) throw new Error("编辑器尚未就绪");
     const title = getDocumentName(session.path);
-    let body = renderMarkdownToSafeHtml(sourceEditor.getText());
+    let body = renderMarkdownToSafeHtml(
+      sourceEditor.getText(),
+      window,
+      undefined,
+      preview,
+    );
     body = await resolveSafeHtmlMathExpressions(
       body,
       async (source, displayMode) => {
@@ -2835,18 +2986,30 @@ export function AppShell({
     };
   }
 
-  splitExportRef.current = async () =>
-    (await createCurrentExport("styled")).html;
+  useEffect(() => {
+    activateMarkdownLinkRef.current = activateMarkdownLink;
+    resolveWorkspaceImageRef.current = resolveWorkspaceImage;
+    importWorkspaceImageFilesRef.current = importWorkspaceImageFiles;
+    importNativeDroppedImageRef.current = importNativeDroppedImage;
+    addCustomWordRef.current = addCustomWord;
+    splitExportRef.current = async () =>
+      (await createCurrentExport("styled", true)).html;
+  });
 
   useEffect(() => {
     if (viewLayout !== "split" || !recoveryReady) return;
     let cancelled = false;
+    const previewIdentity = {
+      documentId: activeDocumentId,
+      revision: session.currentRevision,
+    };
     const timer = window.setTimeout(() => {
       void splitExportRef
         .current()
         .then((html) => {
           if (!cancelled) {
             setSplitPreviewHtml(html);
+            setSplitPreviewIdentity(previewIdentity);
             setSplitPreviewError(null);
           }
         })
@@ -2870,6 +3033,7 @@ export function AppShell({
     settings.printLayout,
     settings.theme,
     viewLayout,
+    session.currentRevision,
   ]);
 
   async function exportHtml(style: HtmlExportStyle) {
@@ -2969,9 +3133,15 @@ export function AppShell({
       const action = matchShortcut(event, settings.shortcuts);
       if (action === null) return;
       event.preventDefault();
+      if (action === "commandPalette") {
+        if (document.querySelector("dialog[open]") === null)
+          setCommandPaletteOpen(true);
+        return;
+      }
+      if (document.querySelector("dialog[open]") !== null) return;
 
       if (action === "toggleMode") {
-        setViewLayout("single");
+        changeViewLayout("single");
         setEditorMode((mode) => (mode === "source" ? "hybrid" : "source"));
         return;
       }
@@ -2986,10 +3156,182 @@ export function AppShell({
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [settings.shortcuts]);
+  }, [settings.shortcuts, changeViewLayout]);
 
   const standby = standbyDocumentId === activeDocumentId;
   const documentName = standby ? "未打开文件" : getDocumentName(session.path);
+  const activeImageOperations =
+    imageOperations?.documentId === activeDocumentId ? imageOperations : null;
+  const editUnavailable = busy || !recoveryReady || session.readOnly;
+  const nativeUnavailable =
+    busy || !recoveryReady || documentAdapter === undefined;
+  const commands: readonly AppCommand[] = [
+    {
+      id: "new",
+      label: "文件：新建",
+      keywords: "new file",
+      shortcut: formatShortcut(settings.shortcuts.newDocument),
+      disabled: busy || !recoveryReady,
+      run: newDocument,
+    },
+    {
+      id: "open",
+      label: "文件：打开文档",
+      keywords: "open file",
+      shortcut: formatShortcut(settings.shortcuts.openDocument),
+      disabled: nativeUnavailable,
+      run: () => {
+        void openDocument();
+      },
+    },
+    {
+      id: "folder",
+      label: "文件：打开文件夹",
+      keywords: "open folder workspace",
+      disabled: nativeUnavailable,
+      run: () => {
+        void openFolderWorkspace();
+      },
+    },
+    {
+      id: "save",
+      label: "文件：保存",
+      keywords: "save",
+      shortcut: formatShortcut(settings.shortcuts.saveDocument),
+      disabled: nativeUnavailable || session.readOnly,
+      run: () => {
+        void saveDocument();
+      },
+    },
+    {
+      id: "saveAs",
+      label: "文件：另存为",
+      keywords: "save as",
+      shortcut: formatShortcut(settings.shortcuts.saveDocumentAs),
+      disabled: nativeUnavailable,
+      run: () => {
+        void saveDocument(true);
+      },
+    },
+    ...formattingActions.map((action): AppCommand => ({
+      id: `format-${action.command}`,
+      label: `格式：${action.label}`,
+      keywords: action.command,
+      disabled: editUnavailable,
+      run: () => {
+        if (action.command === "image" && documentAdapter !== undefined) {
+          void importFolderImage();
+        } else editor.current?.format(action.command);
+      },
+    })),
+    {
+      id: "search",
+      label: "查找 / 替换",
+      keywords: "find search replace",
+      shortcut: "Ctrl/⌘+F",
+      disabled: !recoveryReady,
+      run: () => setSearchOpen(true),
+    },
+    {
+      id: "outline",
+      label: "视图：切换大纲",
+      keywords: "outline",
+      shortcut: formatShortcut(settings.shortcuts.toggleOutline),
+      run: () => setOutlineOpen((open) => !open),
+    },
+    ...(["source", "hybrid", "split"] as const).map((mode): AppCommand => ({
+      id: `view-${mode}`,
+      label: `视图：${mode === "source" ? "源码" : mode === "hybrid" ? "混合" : "双栏"}`,
+      keywords: mode,
+      run: () => {
+        changeViewLayout(mode === "split" ? "split" : "single");
+        setEditorMode(mode === "hybrid" ? "hybrid" : "source");
+      },
+    })),
+    {
+      id: "image-edit",
+      label: "图片：编辑当前图片",
+      keywords: "image edit alt",
+      disabled: busy || !recoveryReady,
+      run: () => {
+        const target = editor.current?.getImageTarget();
+        if (target == null)
+          setNotice("请先将光标放在图片引用中，或右键点击图片预览。");
+        else setImageOperations({ documentId: activeDocumentId, target });
+      },
+    },
+    {
+      id: "dictionary-add",
+      label: "拼写：将选中词语加入个人词典",
+      keywords: "spell dictionary add word",
+      disabled: !recoveryReady,
+      run: () => {
+        addCustomWord(editor.current?.getSelectedText() ?? "");
+      },
+    },
+    {
+      id: "export-html",
+      label: "导出：带样式 HTML",
+      keywords: "export html styled",
+      disabled: busy || !recoveryReady,
+      run: () => {
+        void exportHtml("styled");
+      },
+    },
+    {
+      id: "export-plain",
+      label: "导出：无样式 HTML",
+      keywords: "export html unstyled",
+      disabled: busy || !recoveryReady,
+      run: () => {
+        void exportHtml("unstyled");
+      },
+    },
+    {
+      id: "export-png",
+      label: "导出：PNG 图片",
+      keywords: "export image png",
+      disabled: busy || !recoveryReady,
+      run: () => {
+        void exportImage();
+      },
+    },
+    {
+      id: "export-docx",
+      label: "导出：DOCX（Pandoc）",
+      keywords: "export word docx pandoc",
+      disabled: nativeUnavailable,
+      run: () => {
+        void exportDocx();
+      },
+    },
+    {
+      id: "print",
+      label: "打印 / PDF",
+      keywords: "print export pdf",
+      disabled: busy || !recoveryReady,
+      run: () => {
+        void printDocument();
+      },
+    },
+    ...(["appearance", "writing", "shortcuts", "about"] as const).map(
+      (section): AppCommand => ({
+        id: `settings-${section}`,
+        label: `设置：${section === "appearance" ? "外观" : section === "writing" ? "写作" : section === "shortcuts" ? "快捷键" : "关于与反馈"}`,
+        keywords: `settings ${section}`,
+        run: () => {
+          setSettingsSection(section);
+          const menu = document.querySelector<HTMLDetailsElement>(
+            ".titlebar-actions > .settings-menu:not(.export-menu)",
+          );
+          if (menu !== null) {
+            menu.open = true;
+            menu.querySelector<HTMLElement>("summary")?.focus();
+          }
+        },
+      }),
+    ),
+  ];
   const collapsedOutlineItems =
     collapsedOutlineState.documentId === activeDocumentId
       ? collapsedOutlineState.items
@@ -3052,7 +3394,7 @@ export function AppShell({
               role="radio"
               aria-checked={viewLayout === "single" && editorMode === "source"}
               onClick={() => {
-                setViewLayout("single");
+                changeViewLayout("single");
                 setEditorMode("source");
               }}
             >
@@ -3063,7 +3405,7 @@ export function AppShell({
               role="radio"
               aria-checked={viewLayout === "single" && editorMode === "hybrid"}
               onClick={() => {
-                setViewLayout("single");
+                changeViewLayout("single");
                 setEditorMode("hybrid");
               }}
             >
@@ -3075,7 +3417,7 @@ export function AppShell({
               aria-checked={viewLayout === "split"}
               onClick={() => {
                 setEditorMode("source");
-                setViewLayout("split");
+                changeViewLayout("split");
               }}
             >
               双栏
@@ -3087,6 +3429,14 @@ export function AppShell({
           {isDirty(session) ? " · 未保存" : ""}
         </span>
         <div className="titlebar-actions" aria-label="文档操作">
+          <button
+            type="button"
+            title={`命令面板（${formatShortcut(settings.shortcuts.commandPalette)}）`}
+            disabled={!recoveryReady}
+            onClick={() => setCommandPaletteOpen(true)}
+          >
+            命令
+          </button>
           <button
             type="button"
             title="查找 / 替换（Ctrl/⌘ F）"
@@ -3462,6 +3812,12 @@ export function AppShell({
                 <small className="settings-hint">
                   词典仅在启用时加载；悬停波浪线可查看并应用替换建议。
                 </small>
+                <PersonalDictionary
+                  words={settings.customWords[settings.spellcheckLanguage]}
+                  language={settings.spellcheckLanguage}
+                  onAdd={addCustomWord}
+                  onRemove={removeCustomWord}
+                />
                 <label>
                   <input
                     type="checkbox"
@@ -4199,15 +4555,36 @@ export function AppShell({
           </div>
           {viewLayout === "split" ? (
             <section className="split-preview" aria-label="文档预览">
-              <div className="split-preview-heading">预览 · {documentName}</div>
+              <div className="split-preview-heading">
+                <span>预览 · {documentName}</span>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.synchronizedScrolling}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settings,
+                        synchronizedScrolling: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  同步滚动
+                </label>
+              </div>
               {splitPreviewError === null ? (
-                splitPreviewHtml === "" ? (
+                splitPreviewHtml === "" ||
+                splitPreviewIdentity?.documentId !== activeDocumentId ? (
                   <p role="status">正在更新预览…</p>
                 ) : (
-                  <iframe
-                    title="Markdown 实时预览"
-                    sandbox=""
-                    srcDoc={splitPreviewHtml}
+                  <SplitPreview
+                    html={splitPreviewHtml}
+                    getSourceEditor={getSourceEditor}
+                    synchronized={settings.synchronizedScrolling}
+                    current={
+                      splitPreviewIdentity.revision === session.currentRevision
+                    }
+                    positions={previewPositions}
+                    documentId={activeDocumentId}
                   />
                 )
               ) : (
@@ -4217,6 +4594,62 @@ export function AppShell({
           ) : null}
         </div>
       </section>
+      {commandPaletteOpen ? (
+        <CommandPalette
+          commands={commands}
+          onClose={() => {
+            setCommandPaletteOpen(false);
+            editor.current?.focus();
+          }}
+        />
+      ) : null}
+      {activeImageOperations !== null ? (
+        <ImageOperations
+          key={`${activeImageOperations.documentId}:${activeImageOperations.target.from}`}
+          target={activeImageOperations.target}
+          readOnly={session.readOnly}
+          busy={busy}
+          canImport={documentAdapter !== undefined && session.path !== null}
+          canReveal={
+            documentAdapter !== undefined &&
+            session.path !== null &&
+            activeImageOperations.target.source !== null &&
+            (!/^(?:[a-z][\w+.-]*:|\/\/)/iu.test(
+              activeImageOperations.target.source,
+            ) ||
+              /^[a-z]:[\\/]/iu.test(activeImageOperations.target.source))
+          }
+          onClose={() => {
+            setImageOperations(null);
+            editor.current?.focus();
+          }}
+          onApply={(alt, source) => {
+            if (
+              editor.current?.editImage(
+                activeImageOperations.target,
+                alt,
+                source,
+              )
+            ) {
+              setImageOperations(null);
+              setNotice("已修改图片引用，可撤销。");
+            } else
+              setNotice(
+                "图片地址或描述无效，或源码已变化；请重新打开图片操作。",
+              );
+          }}
+          onReplace={() => {
+            void importFolderImage(activeImageOperations.target);
+          }}
+          onReveal={() => {
+            void revealCurrentImage(activeImageOperations.target);
+          }}
+          onSource={() => {
+            setImageOperations(null);
+            editor.current?.revealPosition(activeImageOperations.target.from);
+          }}
+        />
+      ) : null}
       <footer className="statusbar" aria-label="文档状态">
         <span>{session.encoding.toUpperCase()}</span>
         <span>{session.lineEnding === "\r\n" ? "CRLF" : "LF"}</span>

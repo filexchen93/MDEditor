@@ -124,3 +124,29 @@ test("dark document theme passes automated accessibility audit", async ({
   );
   await expectAccessible(page);
 });
+
+test("command palette and personal dictionary remain accessible at narrow widths", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "命令", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "命令面板" })).toBeVisible();
+  await expectAccessible(page);
+  await page.screenshot({
+    path: test.info().outputPath("command-palette-narrow.png"),
+  });
+  await page.keyboard.press("Escape");
+  const settings = page.locator(
+    ".titlebar-actions > .settings-menu:not(.export-menu)",
+  );
+  await settings.locator(":scope > summary").click();
+  await page.getByRole("tab", { name: "编辑", exact: true }).click();
+  await page.locator(".personal-dictionary > summary").click();
+  await page.getByRole("textbox", { name: "个人词典词语" }).fill("quuxword");
+  await page.getByRole("button", { name: "添加词语", exact: true }).click();
+  await expectAccessible(page);
+  await page.screenshot({
+    path: test.info().outputPath("personal-dictionary-narrow.png"),
+  });
+});

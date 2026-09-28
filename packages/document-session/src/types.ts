@@ -282,6 +282,11 @@ export interface DocumentAdapter {
     documentPath: string,
     target: string,
   ) => Promise<string>;
+  readonly revealDocumentImage: (
+    documentPath: string,
+    target: string,
+    workspaceRoot?: string,
+  ) => Promise<void>;
   readonly subscribeDroppedImages: (
     listener: (path: string) => void,
   ) => Promise<() => void>;

@@ -11,6 +11,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import type NSpell from "nspell";
+import { normalizeCustomWord } from "./custom-dictionary.js";
 
 export type SpellcheckLanguage = "en-US" | "en-GB";
 
@@ -201,12 +202,13 @@ function createCorrectionTooltip(
   view: EditorView,
   word: SpellcheckWord,
   checker: Spellchecker,
+  onAddWord?: (word: string) => void,
 ): Tooltip {
   const suggestions = uniqueSuggestions(checker, word.word);
   return {
     pos: word.from,
     end: word.to,
-    above: true,
+    above: false,
     arrow: true,
     create: () => {
       const dom = document.createElement("div");
@@ -245,6 +247,17 @@ function createCorrectionTooltip(
           actions.append(button);
         }
         dom.append(actions);
+      }
+      if (onAddWord !== undefined && normalizeCustomWord(word.word) !== null) {
+        const add = document.createElement("button");
+        add.type = "button";
+        add.textContent = "加入个人词典";
+        add.addEventListener("mousedown", (event) => event.preventDefault());
+        add.addEventListener("click", () => {
+          onAddWord(word.word);
+          view.focus();
+        });
+        dom.append(add);
       }
       return { dom };
     },
@@ -287,7 +300,12 @@ function spellcheckTheme(): Extension {
 
 export function createSpellcheckExtension(
   language: SpellcheckLanguage,
+  customWords: readonly string[] = [],
+  onAddWord?: (word: string) => void,
 ): Extension {
+  const personalWords = new Set(
+    customWords.map(normalizeCustomWord).filter((word) => word !== null),
+  );
   const spellingMark = Decoration.mark({
     class: "cm-spelling-error",
     attributes: { "data-spelling-error": "true" },
@@ -296,7 +314,7 @@ export function createSpellcheckExtension(
   const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet = Decoration.none;
-      checker: NSpell | null = null;
+      checker: Spellchecker | null = null;
       disposed = false;
 
       constructor(readonly view: EditorView) {
@@ -304,7 +322,16 @@ export function createSpellcheckExtension(
         void loadSpellchecker(language).then(
           (checker) => {
             if (this.disposed) return;
-            this.checker = checker;
+            this.checker = {
+              correct: (word) => {
+                const normalized = normalizeCustomWord(word);
+                return (
+                  (normalized !== null && personalWords.has(normalized)) ||
+                  checker.correct(word)
+                );
+              },
+              suggest: (word) => checker.suggest(word),
+            };
             view.contentDOM.dataset.spellcheckState = "ready";
             view.dispatch({ effects: refreshSpellcheck.of(undefined) });
           },
@@ -353,7 +380,12 @@ export function createSpellcheckExtension(
         ) {
           return null;
         }
-        return createCorrectionTooltip(this.view, word, this.checker);
+        return createCorrectionTooltip(
+          this.view,
+          word,
+          this.checker,
+          onAddWord,
+        );
       }
 
       destroy(): void {

@@ -712,6 +712,7 @@ class ImagePreviewWidget extends WidgetType {
     const wrapper = document.createElement("span");
     wrapper.className = "cm-md-image-widget";
     wrapper.dataset.mdImageWidget = "true";
+    wrapper.dataset.mdImageFrom = String(this.from);
     if (this.replacesSource) wrapper.dataset.mdSourceInline = this.markdown;
     installSourceActivation(wrapper, view, this.from, this.to, "编辑图片源码");
 
@@ -776,8 +777,8 @@ class ImagePreviewWidget extends WidgetType {
     this.liveElements.delete(dom);
   }
 
-  override ignoreEvent(): boolean {
-    return true;
+  override ignoreEvent(event: Event): boolean {
+    return event.type !== "contextmenu";
   }
 }
 

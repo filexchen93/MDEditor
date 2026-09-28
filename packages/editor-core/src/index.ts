@@ -45,6 +45,16 @@ export {
   findMisspelledWords,
 } from "./spellcheck.js";
 export type { MarkdownFormatCommand } from "./formatting.js";
+export {
+  MAX_CUSTOM_WORDS,
+  normalizeCustomWord,
+  parseCustomWords,
+} from "./custom-dictionary.js";
+export {
+  markdownImageAtPosition,
+  createMarkdownImageEdit,
+} from "./image-editing.js";
+export type { MarkdownImageTarget } from "./image-editing.js";
 export type {
   EditorLineSeparator,
   EditorPreferences,
@@ -54,6 +64,7 @@ export type {
   SourceEditor,
   SourceEditorChange,
   SourceEditorOptions,
+  SourceScrollAnchor,
   SourceEditorStateOptions,
   StatisticsListener,
 } from "./source-editor.js";

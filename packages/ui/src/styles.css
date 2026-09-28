@@ -810,11 +810,124 @@ textarea {
 }
 
 .split-preview-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   flex: none;
   padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.split-preview-heading label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--app-fg);
+}
+
+.command-palette,
+.image-operations {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+  padding: 20px;
+  border: 1px solid var(--border-control);
+  border-radius: 10px;
+  color: var(--app-fg);
+  background: var(--surface);
+  box-shadow: 0 12px 48px rgb(0 0 0 / 25%);
+}
+
+.command-palette::backdrop,
+.image-operations::backdrop {
+  background: rgb(0 0 0 / 35%);
+}
+
+.dialog-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.dialog-heading h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.command-palette input,
+.image-operations input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  color: inherit;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+}
+.command-results {
+  padding: 0;
+  margin: 12px 0;
+  list-style: none;
+  max-height: min(380px, 50vh);
+  overflow: auto;
+}
+.command-results button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 9px;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+}
+.command-results button:hover,
+.command-results button:focus-visible {
+  background: var(--surface-soft);
+}
+.command-results kbd {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.command-results button:disabled {
+  opacity: 0.55;
+}
+.image-operations label {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.image-operation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+}
+.personal-dictionary {
+  padding: 8px 0;
+}
+.personal-dictionary summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+.personal-word-list {
+  padding: 0;
+  list-style: none;
+  max-height: 170px;
+  overflow: auto;
+}
+.personal-word-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 0;
 }
 
 .split-preview iframe {

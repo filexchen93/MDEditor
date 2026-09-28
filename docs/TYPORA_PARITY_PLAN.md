@@ -1,5 +1,7 @@
 # Typora 能力对标与实现计划
 
+2026-09-28 update: [0.1.1](RELEASE_NOTES_0.1.1.md) is released with the GitHub feedback entry. Feedback-driven fixes wait for actual reports. All four experience improvements are authorized for 0.2.0; active status is tracked in the [post-release plan](POST_RELEASE_PLAN.md). The first-release milestone and manual evidence below remain historical.
+
 本文把“达到商业化软件水平”定义为产品能力和日常写作体验达到成熟桌面 Markdown
 编辑器的水平，不包含付费、账号、授权、签名、自动更新、发布流水线或商业支持。
 

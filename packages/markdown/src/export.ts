@@ -1,5 +1,5 @@
 import createDOMPurify from "dompurify";
-import { Marked } from "marked";
+import { Marked, type Token, type TokensList } from "marked";
 
 import { createMarkdownMarkedExtension } from "./extensions.js";
 import { compileDocumentCss } from "./document-css.js";
@@ -402,6 +402,7 @@ export function renderMarkdownToSafeHtml(
   source: string,
   browserWindow: Window & typeof globalThis = window,
   profile: MarkdownProfile = defaultMarkdownProfile,
+  previewSourceMap = false,
 ): string {
   const parser = new Marked({
     async: false,
@@ -410,11 +411,70 @@ export function renderMarkdownToSafeHtml(
     pedantic: false,
   });
   parser.use(createMarkdownMarkedExtension(source, profile));
+  const prefix = previewSourceMap
+    ? `md-preview-${browserWindow.crypto.randomUUID()}`
+    : "";
+  const ranges: { readonly from: number; readonly to: number }[] = [];
+  if (previewSourceMap) {
+    const normalized = source.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+    parser.use({
+      extensions: [
+        {
+          name: "mdPreviewBlock",
+          renderer(token) {
+            const block = token as Token & { tokens: Token[]; index: number };
+            return `<div id="${prefix}-${block.index}" class="md-preview-block">${this.parser.parse(block.tokens)}</div>`;
+          },
+        },
+      ],
+      hooks: {
+        processAllTokens(tokens) {
+          let cursor = 0;
+          let currentLine = 1;
+          const mapped = tokens.map((token) => {
+            const found = normalized.indexOf(token.raw, cursor);
+            const from = found < 0 ? cursor : found;
+            const startLine =
+              currentLine +
+              normalized.slice(cursor, from).split("\n").length -
+              1;
+            currentLine = startLine + token.raw.split("\n").length - 1;
+            cursor = from + token.raw.length;
+            if (token.type === "space" || token.type === "def") return token;
+            const index = ranges.length;
+            const lineCount = token.raw.replace(/\n+$/u, "").split("\n").length;
+            ranges.push({ from: startLine, to: startLine + lineCount });
+            return {
+              type: "mdPreviewBlock",
+              raw: token.raw,
+              tokens: [token],
+              index,
+            };
+          }) as TokensList;
+          mapped.links = (tokens as TokensList).links ?? {};
+          return mapped;
+        },
+      },
+    });
+  }
   const rendered = parser.parse(source);
   if (typeof rendered !== "string") {
     throw new Error("Markdown 导出渲染器返回了无效结果");
   }
-  return sanitizeRenderedMarkdown(rendered, browserWindow);
+  const clean = sanitizeRenderedMarkdown(rendered, browserWindow);
+  if (!previewSourceMap) return clean;
+  const template = browserWindow.document.createElement("template");
+  template.innerHTML = clean;
+  for (const [index, range] of ranges.entries()) {
+    const element = template.content.getElementById(
+      `user-content-${prefix}-${index}`,
+    );
+    if (element === null) continue;
+    element.removeAttribute("id");
+    element.dataset.mdSourceLine = String(range.from);
+    element.dataset.mdSourceEnd = String(range.to);
+  }
+  return template.innerHTML;
 }
 
 export async function resolveSafeHtmlImageSources(

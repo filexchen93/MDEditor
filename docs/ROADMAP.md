@@ -1,5 +1,7 @@
 # Roadmap
 
+2026-09-28 update: [0.1.1](RELEASE_NOTES_0.1.1.md) is released with the GitHub feedback entry. Feedback-driven fixes wait for actual reports. All four experience improvements are authorized for 0.2.0; active status is tracked in the [post-release plan](POST_RELEASE_PLAN.md). The first-release milestone and manual evidence below remain historical.
+
 ## Current status — 0.1.0 delivered
 
 Updated: 2026-09-28. [0.1.0 for Windows x64](https://github.com/filexchen93/MDEditor/releases/tag/v0.1.0) was published on 2026-09-24 from source commit `8aa38382dafb84deaab594cfd733e7fa06d6d0e0`. Its cross-platform CI passed all 12 jobs; the subsequent documentation commit `25c5313` also has a [successful CI run](https://github.com/filexchen93/MDEditor/actions/runs/36020847306). See the [release record](RELEASE_NOTES_0.1.0.md) for the artifact and evidence.

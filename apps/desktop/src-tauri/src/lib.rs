@@ -886,6 +886,59 @@ async fn read_document_image(
 }
 
 #[tauri::command]
+async fn reveal_document_image(
+    authorized_paths: State<'_, AuthorizedPaths>,
+    authorized_roots: State<'_, AuthorizedRoots>,
+    document_path: String,
+    target: String,
+    workspace_root: Option<String>,
+) -> Result<(), String> {
+    let document = normalize_existing_path(Path::new(&document_path))?;
+    let root = workspace_root
+        .map(|value| normalize_existing_path(Path::new(&value)))
+        .transpose()?;
+    let root_authorized = match &root {
+        Some(root) => is_authorized_root(&authorized_roots, root)?,
+        None => true,
+    };
+    let path = resolve_reveal_image_path(
+        &document,
+        is_authorized(&authorized_paths, &document)?,
+        root.as_deref(),
+        root_authorized,
+        &target,
+    )?;
+    tauri_plugin_opener::reveal_item_in_dir(path)
+        .map_err(|error| format!("无法在文件夹中显示图片：{error}"))
+}
+
+fn resolve_reveal_image_path(
+    document: &Path,
+    document_authorized: bool,
+    workspace_root: Option<&Path>,
+    root_authorized: bool,
+    target: &str,
+) -> Result<PathBuf, String> {
+    if !document_authorized {
+        return Err("拒绝从未经授权的文档定位图片".to_owned());
+    }
+    validate_workspace_document(document)?;
+    if workspace_root.is_some() && !root_authorized {
+        return Err("拒绝定位未经授权的工作区图片".to_owned());
+    }
+    let root = workspace_root
+        .or_else(|| document.parent())
+        .ok_or_else(|| "文档缺少所在目录".to_owned())?;
+    let source = document
+        .strip_prefix(root)
+        .map_err(|_| "文档不属于指定的授权工作区".to_owned())?
+        .to_str()
+        .ok_or_else(|| "文档路径无效".to_owned())?
+        .replace('\\', "/");
+    resolve_scoped_image_link(root, &source, target).map(|(path, _)| path)
+}
+
+#[tauri::command]
 async fn inspect_workspace_images(
     authorized_roots: State<'_, AuthorizedRoots>,
     root: String,
@@ -1127,8 +1180,8 @@ async fn move_workspace_entry(
 #[cfg(test)]
 mod workspace_authorization_tests {
     use super::{
-        contains_authorized_path, relocate_authorized_paths, resolve_scoped_image_link,
-        WorkspaceSearchEvent,
+        contains_authorized_path, relocate_authorized_paths, resolve_reveal_image_path,
+        resolve_scoped_image_link, WorkspaceSearchEvent,
     };
     use crate::workspace_io::WorkspaceSearchMatch;
     use std::{collections::HashSet, fs, path::PathBuf, time::SystemTime};
@@ -1170,6 +1223,50 @@ mod workspace_authorization_tests {
         )
         .is_err());
         fs::remove_dir_all(fixture).expect("remove image fixture");
+    }
+
+    #[test]
+    fn image_reveal_requires_document_and_workspace_authorization_and_preserves_containment() {
+        let fixture = std::env::temp_dir().join(format!(
+            "mdeditor-reveal-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        fs::create_dir_all(fixture.join("文档")).expect("create document directory");
+        fs::create_dir_all(fixture.join("assets")).expect("create assets directory");
+        fs::write(fixture.join("文档/说明.md"), "# 图片").expect("write document");
+        fs::write(fixture.join("assets/图.png"), [1, 2, 3]).expect("write image");
+        let root = fs::canonicalize(&fixture).expect("canonical root");
+        let document = root.join("文档/说明.md");
+        let target = "../assets/%E5%9B%BE.png";
+        assert!(resolve_reveal_image_path(&document, false, Some(&root), true, target).is_err());
+        assert!(resolve_reveal_image_path(&document, true, Some(&root), false, target).is_err());
+        assert!(resolve_reveal_image_path(&document, true, None, true, target).is_err());
+        assert_eq!(
+            resolve_reveal_image_path(&document, true, Some(&root), true, target)
+                .expect("authorized workspace image"),
+            root.join("assets/图.png")
+        );
+        assert!(resolve_reveal_image_path(
+            &document,
+            true,
+            Some(&root.join("assets")),
+            true,
+            target
+        )
+        .is_err());
+        for target in [
+            "https://example.com/a.png",
+            "data:image/png;base64,AA==",
+            "../../outside.png",
+            "../文档/说明.md",
+        ] {
+            assert!(resolve_reveal_image_path(&document, true, Some(&root), true, target).is_err());
+        }
+        fs::remove_dir_all(fixture).expect("remove fixture");
     }
 
     #[test]
@@ -1819,6 +1916,7 @@ pub fn run() {
             import_document_image_data,
             import_dropped_document_image,
             read_document_image,
+            reveal_document_image,
             inspect_workspace_images,
             inspect_workspace_image_references,
             preview_workspace_image_move,

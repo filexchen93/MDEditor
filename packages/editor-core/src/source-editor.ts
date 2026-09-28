@@ -60,6 +60,11 @@ import {
   spellcheckDisabledExtension,
   type SpellcheckLanguage,
 } from "./spellcheck.js";
+import {
+  createMarkdownImageEdit,
+  markdownImageAtPosition,
+  type MarkdownImageTarget,
+} from "./image-editing.js";
 
 export type EditorLineSeparator = "\n" | "\r\n";
 
@@ -76,6 +81,9 @@ export interface SourceEditorOptions {
   readonly markdownAutoPair?: boolean;
   readonly spellcheckEnabled?: boolean;
   readonly spellcheckLanguage?: SpellcheckLanguage;
+  readonly customWords?: readonly string[];
+  readonly onAddCustomWord?: (word: string) => void;
+  readonly onImageContextMenu?: (target: MarkdownImageTarget) => void;
   readonly mode?: EditorMode;
   readonly complexRenderers?: ComplexBlockRenderers;
   readonly markdownProfile?: MarkdownProfile;
@@ -98,6 +106,9 @@ export interface SourceEditorStateOptions {
   readonly markdownAutoPair?: boolean;
   readonly spellcheckEnabled?: boolean;
   readonly spellcheckLanguage?: SpellcheckLanguage;
+  readonly customWords?: readonly string[];
+  readonly onAddCustomWord?: (word: string) => void;
+  readonly onImageContextMenu?: (target: MarkdownImageTarget) => void;
   readonly mode?: EditorMode;
   readonly markdownProfile?: MarkdownProfile;
   readonly onTextChange?: (text: string) => void;
@@ -121,6 +132,19 @@ export interface SourceEditor {
   readonly focus: () => void;
   readonly replaceText: (text: string) => void;
   readonly applyTextChange: (change: SourceEditorChange) => void;
+  readonly getScrollAnchor: () => SourceScrollAnchor;
+  readonly scrollToAnchor: (
+    anchor: SourceScrollAnchor,
+    onSettled?: (actual: SourceScrollAnchor) => void,
+  ) => void;
+  readonly setScrollListener: (listener: (() => void) | null) => void;
+  readonly getSelectedText: () => string;
+  readonly getImageTarget: () => MarkdownImageTarget | null;
+  readonly editImage: (
+    target: MarkdownImageTarget,
+    alt: string,
+    source?: string,
+  ) => boolean;
   readonly format: (command: MarkdownFormatCommand) => void;
   readonly insertTask: () => void;
   readonly insertTable: () => void;
@@ -152,6 +176,11 @@ export interface SourceEditorChange {
   readonly insert: string;
 }
 
+export interface SourceScrollAnchor {
+  readonly line: number;
+  readonly fraction: number;
+}
+
 export interface EditorPreferences {
   readonly fontSize: number;
   readonly lineWrapping: boolean;
@@ -160,6 +189,8 @@ export interface EditorPreferences {
   readonly markdownAutoPair?: boolean;
   readonly spellcheckEnabled?: boolean;
   readonly spellcheckLanguage?: SpellcheckLanguage;
+  readonly customWords?: readonly string[];
+  readonly onAddCustomWord?: (word: string) => void;
 }
 
 export interface OutlineItem {
@@ -1063,7 +1094,11 @@ export function createEditorPreferencesExtension(
       ? []
       : markdownAutoPairExtension),
     preferences.spellcheckEnabled
-      ? createSpellcheckExtension(preferences.spellcheckLanguage ?? "en-US")
+      ? createSpellcheckExtension(
+          preferences.spellcheckLanguage ?? "en-US",
+          preferences.customWords,
+          preferences.onAddCustomWord,
+        )
       : spellcheckDisabledExtension,
   ];
 }
@@ -1079,6 +1114,8 @@ function createState(
     markdownAutoPair: options.markdownAutoPair ?? true,
     spellcheckEnabled: options.spellcheckEnabled ?? false,
     spellcheckLanguage: options.spellcheckLanguage ?? "en-US",
+    customWords: options.customWords,
+    onAddCustomWord: options.onAddCustomWord,
   }),
 ): EditorState {
   const readOnly = options.readOnly ?? false;
@@ -1139,6 +1176,23 @@ function createState(
         ...(readOnly ? { tabindex: "0" } : {}),
       }),
       EditorView.domEventHandlers({
+        contextmenu: (event, view) => {
+          if (options.onImageContextMenu === undefined) return false;
+          const element =
+            event.target instanceof Element
+              ? event.target.closest<HTMLElement>("[data-md-image-from]")
+              : null;
+          const position =
+            element === null
+              ? view.posAtCoords({ x: event.clientX, y: event.clientY })
+              : Number(element.dataset.mdImageFrom);
+          if (position === null) return false;
+          const target = markdownImageAtPosition(view.state, position);
+          if (target === null) return false;
+          event.preventDefault();
+          options.onImageContextMenu(target);
+          return true;
+        },
         click: (event, view) => {
           if ((!event.ctrlKey && !event.metaKey) || event.button !== 0) {
             return false;
@@ -1238,6 +1292,8 @@ export function createSourceEditor(options: SourceEditorOptions): SourceEditor {
           markdownAutoPair: options.markdownAutoPair ?? true,
           spellcheckEnabled: options.spellcheckEnabled ?? false,
           spellcheckLanguage: options.spellcheckLanguage ?? "en-US",
+          customWords: options.customWords,
+          onAddCustomWord: options.onAddCustomWord,
         }),
       ),
     ),
@@ -1245,6 +1301,62 @@ export function createSourceEditor(options: SourceEditorOptions): SourceEditor {
   view.scrollDOM.tabIndex = 0;
   view.scrollDOM.setAttribute("role", "region");
   view.scrollDOM.setAttribute("aria-label", "文档滚动区域");
+  let scrollListener: (() => void) | null = null;
+  const onScroll = () => scrollListener?.();
+  view.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
+
+  const getScrollAnchor = (): SourceScrollAnchor => {
+    const block = view.lineBlockAtHeight(Math.max(0, view.scrollDOM.scrollTop));
+    return {
+      line: view.state.doc.lineAt(block.from).number,
+      fraction: Math.max(
+        0,
+        Math.min(
+          1,
+          (view.scrollDOM.scrollTop - block.top) / Math.max(1, block.height),
+        ),
+      ),
+    };
+  };
+  const scrollToAnchor = (
+    anchor: SourceScrollAnchor,
+    onSettled?: (actual: SourceScrollAnchor) => void,
+  ) => {
+    view.requestMeasure({
+      read: () => {
+        const line = view.state.doc.line(
+          Math.max(1, Math.min(view.state.doc.lines, Math.round(anchor.line))),
+        );
+        const block = view.lineBlockAt(line.from);
+        const top = Math.max(
+          0,
+          Math.min(
+            view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight,
+            block.top +
+              Math.max(0, Math.min(1, anchor.fraction)) * block.height,
+          ),
+        );
+        const actualBlock = view.lineBlockAtHeight(top);
+        return {
+          top,
+          actual: {
+            line: view.state.doc.lineAt(actualBlock.from).number,
+            fraction: Math.max(
+              0,
+              Math.min(
+                1,
+                (top - actualBlock.top) / Math.max(1, actualBlock.height),
+              ),
+            ),
+          },
+        };
+      },
+      write: ({ top, actual }) => {
+        view.scrollDOM.scrollTop = top;
+        onSettled?.(actual);
+      },
+    });
+  };
 
   return {
     getText: () => view.state.sliceDoc(),
@@ -1256,6 +1368,30 @@ export function createSourceEditor(options: SourceEditorOptions): SourceEditor {
     },
     applyTextChange: (change) => {
       view.dispatch({ changes: change });
+    },
+    getScrollAnchor,
+    scrollToAnchor,
+    setScrollListener: (listener) => {
+      scrollListener = listener;
+    },
+    getSelectedText: () =>
+      view.state.sliceDoc(
+        view.state.selection.main.from,
+        view.state.selection.main.to,
+      ),
+    getImageTarget: () =>
+      markdownImageAtPosition(view.state, view.state.selection.main.head),
+    editImage: (target, alt, source) => {
+      const transaction = createMarkdownImageEdit(
+        view.state,
+        target,
+        alt,
+        source,
+      );
+      if (transaction === null) return false;
+      view.dispatch(transaction);
+      view.focus();
+      return true;
     },
     format: (command) => {
       runMarkdownFormat(command)(view);
@@ -1336,6 +1472,7 @@ export function createSourceEditor(options: SourceEditorOptions): SourceEditor {
     getMode: () => mode,
     setMode: (nextMode) => {
       if (nextMode === mode) return;
+      const anchor = getScrollAnchor();
       mode = nextMode;
       view.dispatch({
         effects: rendering.reconfigure(
@@ -1347,7 +1484,11 @@ export function createSourceEditor(options: SourceEditorOptions): SourceEditor {
           ),
         ),
       });
+      scrollToAnchor(anchor);
     },
-    destroy: () => view.destroy(),
+    destroy: () => {
+      view.scrollDOM.removeEventListener("scroll", onScroll);
+      view.destroy();
+    },
   };
 }

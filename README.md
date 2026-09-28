@@ -2,7 +2,7 @@
 
 MDEditor is a local-first Markdown desktop editor. Your Markdown text is the document: live formatting, previews and exports are derived from it without rewriting the source.
 
-**Project status:** [0.1.0 for Windows x64 is released](https://github.com/filexchen93/MDEditor/releases/tag/v0.1.0). The first-release development phase is closed; subsequent fixes and improvements are driven by actual user feedback. macOS and Linux remain source and CI compatibility targets. See the [post-release plan](docs/POST_RELEASE_PLAN.md), [roadmap](docs/ROADMAP.md) and [platform support](docs/PLATFORM_SUPPORT.md).
+**Project status:** [0.1.1 for Windows x64 is released](https://github.com/filexchen93/MDEditor/releases/tag/v0.1.1). The 0.2.0 source adds synchronized split scrolling, a command palette, personal spelling dictionaries and image actions; it is not yet a public installer release. The first-release development phase is closed; subsequent fixes and improvements are driven by actual user feedback. macOS and Linux remain source and CI compatibility targets. See the [post-release plan](docs/POST_RELEASE_PLAN.md), [roadmap](docs/ROADMAP.md) and [platform support](docs/PLATFORM_SUPPORT.md).
 
 ## What you can do
 
@@ -39,7 +39,7 @@ Native tests use isolated data directories. Automated composition tests do not e
 
 ## Distribution
 
-The [released Windows x64 installer](https://github.com/filexchen93/MDEditor/releases/tag/v0.1.0) is unsigned and includes a SHA-256 checksum. Future builds continue to be built and uploaded manually. Signing, built-in updates and automated publication are deferred. See the [0.1.0 release record](docs/RELEASE_NOTES_0.1.0.md) and [distribution checklist](docs/MANUAL_DISTRIBUTION.md).
+The [released Windows x64 installer](https://github.com/filexchen93/MDEditor/releases/tag/v0.1.1) is unsigned and includes a SHA-256 checksum. Future builds continue to be built and uploaded manually. Signing, built-in updates and automated publication are deferred. See the [0.1.1 release record](docs/RELEASE_NOTES_0.1.1.md) and [distribution checklist](docs/MANUAL_DISTRIBUTION.md).
 
 ## Project documents
 

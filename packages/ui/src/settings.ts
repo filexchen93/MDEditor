@@ -1,3 +1,5 @@
+import { parseCustomWords } from "@mdeditor/editor-core";
+
 export type AppTheme = "paper" | "dark" | "system";
 export type AutoSaveDelaySeconds = 2 | 5 | 10 | 30;
 export type PrintPageSize = "A4" | "Letter";
@@ -24,6 +26,7 @@ export const SHORTCUT_ACTIONS = [
   "saveDocumentAs",
   "toggleMode",
   "toggleOutline",
+  "commandPalette",
 ] as const;
 
 export type ShortcutAction = (typeof SHORTCUT_ACTIONS)[number];
@@ -42,6 +45,8 @@ export const SUPPORTED_SHORTCUTS = [
   "Mod-Alt-o",
   "Mod-Alt-s",
   "Mod-Alt-m",
+  "Mod-Shift-p",
+  "Mod-Alt-p",
 ] as const;
 
 export const DEFAULT_SHORTCUTS: AppShortcuts = {
@@ -51,6 +56,7 @@ export const DEFAULT_SHORTCUTS: AppShortcuts = {
   saveDocumentAs: "Mod-Shift-s",
   toggleMode: "Mod-Shift-m",
   toggleOutline: "Mod-Shift-o",
+  commandPalette: "Mod-Shift-p",
 };
 
 export interface AppSettings {
@@ -61,6 +67,8 @@ export interface AppSettings {
   readonly markdownAutoPair: boolean;
   readonly spellcheckEnabled: boolean;
   readonly spellcheckLanguage: SpellcheckLanguage;
+  readonly customWords: Readonly<Record<SpellcheckLanguage, readonly string[]>>;
+  readonly synchronizedScrolling: boolean;
   readonly autoSaveEnabled: boolean;
   readonly autoSaveDelaySeconds: AutoSaveDelaySeconds;
   readonly printLayout: PrintLayoutSettings;
@@ -79,6 +87,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   markdownAutoPair: true,
   spellcheckEnabled: false,
   spellcheckLanguage: "en-US",
+  customWords: { "en-US": [], "en-GB": [] },
+  synchronizedScrolling: true,
   autoSaveEnabled: false,
   autoSaveDelaySeconds: 5,
   printLayout: {
@@ -167,6 +177,18 @@ export function parseAppSettings(serialized: string | null): AppSettings {
           : DEFAULT_SETTINGS.spellcheckEnabled,
       spellcheckLanguage:
         value.spellcheckLanguage === "en-GB" ? "en-GB" : "en-US",
+      customWords: {
+        "en-US": parseCustomWords(
+          (value.customWords as Record<string, unknown> | undefined)?.["en-US"],
+        ),
+        "en-GB": parseCustomWords(
+          (value.customWords as Record<string, unknown> | undefined)?.["en-GB"],
+        ),
+      },
+      synchronizedScrolling:
+        typeof value.synchronizedScrolling === "boolean"
+          ? value.synchronizedScrolling
+          : true,
       autoSaveEnabled:
         typeof value.autoSaveEnabled === "boolean"
           ? value.autoSaveEnabled
