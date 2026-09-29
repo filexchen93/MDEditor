@@ -419,6 +419,12 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       );
     },
 
+    async renameDocument(request) {
+      return toSavedDocument(
+        await invoke<SavedDocumentFile>("rename_document", { request }),
+      );
+    },
+
     async saveDocumentAs(
       request: SaveDocumentAsRequest,
     ): Promise<SavedDocumentFile | null> {

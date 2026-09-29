@@ -82,6 +82,97 @@ pub fn read_document(path: &Path) -> io::Result<(Vec<u8>, String)> {
     Ok((bytes, disk_fingerprint))
 }
 
+pub(crate) fn prepare_document_rename(
+    source: &Path,
+    name: &str,
+    expected: &str,
+) -> Result<PathBuf, String> {
+    let reserved = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
+    if name.is_empty()
+        || name.trim() != name
+        || name.ends_with(['.', ' '])
+        || name
+            .chars()
+            .any(|character| character.is_control() || "<>:\"/\\|?*".contains(character))
+        || matches!(reserved.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || reserved
+            .strip_prefix("COM")
+            .or_else(|| reserved.strip_prefix("LPT"))
+            .is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+    {
+        return Err("文件名无效：不能使用路径、系统保留名称、特殊字符或末尾的点和空格".to_owned());
+    }
+    let metadata =
+        fs::metadata(source).map_err(|error| format!("读取待重命名文件失败：{error}"))?;
+    if !metadata.is_file() || metadata.permissions().readonly() {
+        return Err("不能重命名目录或只读文件".to_owned());
+    }
+    let (_, actual) =
+        read_document(source).map_err(|error| format!("检查待重命名文件失败：{error}"))?;
+    if actual != expected {
+        return Err("文件已被其他程序修改，请重新打开后再重命名".to_owned());
+    }
+    let destination = source.with_file_name(name);
+    if source == destination {
+        return Err("新文件名与原文件名相同".to_owned());
+    }
+    let case_only = cfg!(windows)
+        && source
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&destination.as_os_str().to_string_lossy());
+    if destination.exists() && !case_only {
+        return Err("目标文件已存在，不会覆盖，请使用其他名称".to_owned());
+    }
+    Ok(destination)
+}
+
+/// Never replace a destination created after validation.
+#[cfg(windows)]
+pub(crate) fn move_file_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(
+            existing_file_name: *const u16,
+            new_file_name: *const u16,
+            flags: u32,
+        ) -> i32;
+    }
+    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // WRITE_THROUGH, deliberately without REPLACE_EXISTING.
+    if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0x8) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn move_file_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::hard_link(source, destination)?;
+    if let Err(error) = fs::remove_file(source) {
+        fs::remove_file(destination)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn current_fingerprint(path: &Path) -> Result<Option<String>, SaveError> {
     match read_document(path) {
         Ok((_, fingerprint)) => Ok(Some(fingerprint)),
@@ -256,7 +347,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{atomic_save, atomic_save_with_hook, read_document, SaveError, SaveStage};
+    use super::{
+        atomic_save, atomic_save_with_hook, move_file_exclusive, prepare_document_rename,
+        read_document, SaveError, SaveStage,
+    };
     use std::{fs, io, path::PathBuf, time::SystemTime};
 
     fn test_directory(name: &str) -> PathBuf {
@@ -279,6 +373,124 @@ mod tests {
         assert_ne!(fingerprint, next);
         assert_eq!(fs::read(&target).expect("read target"), b"second\n");
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    #[test]
+    fn renames_unicode_file_without_changing_bytes_or_fingerprint() {
+        let directory = test_directory("rename-unicode");
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("原稿.md");
+        let bytes = b"\xef\xbb\xbf# original\r\n\tcode\r\n";
+        fs::write(&source, bytes).unwrap();
+        let (_, fingerprint) = read_document(&source).unwrap();
+        let destination = prepare_document_rename(&source, "中文 新名称.md", &fingerprint).unwrap();
+        move_file_exclusive(&source, &destination).unwrap();
+        assert!(!source.exists());
+        assert_eq!(
+            read_document(&destination).unwrap(),
+            (bytes.to_vec(), fingerprint)
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_rename_names_without_touching_source() {
+        let directory = test_directory("rename-invalid");
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("original.md");
+        fs::write(&source, b"original").unwrap();
+        let (_, fingerprint) = read_document(&source).unwrap();
+        for name in [
+            "",
+            "..",
+            "../other.md",
+            "folder\\other.md",
+            "CON.md",
+            "con .md",
+            "LPT1.md",
+            "LPT\u{b9}.md",
+            "bad?.md",
+            "bad\0.md",
+            "a.md ",
+            "a.",
+        ] {
+            assert!(
+                prepare_document_rename(&source, name, &fingerprint).is_err(),
+                "{name:?}"
+            );
+        }
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rename_rejects_external_changes_and_existing_destination() {
+        let directory = test_directory("rename-conflict");
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("original.md");
+        let destination = directory.join("existing.md");
+        fs::write(&source, b"original").unwrap();
+        fs::write(&destination, b"existing").unwrap();
+        let (_, fingerprint) = read_document(&source).unwrap();
+        assert!(prepare_document_rename(&source, "existing.md", &fingerprint).is_err());
+        fs::write(&source, b"external").unwrap();
+        assert!(prepare_document_rename(&source, "new.md", &fingerprint).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"external");
+        assert_eq!(fs::read(&destination).unwrap(), b"existing");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rename_never_overwrites_a_destination_created_after_validation() {
+        let directory = test_directory("rename-race");
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("original.md");
+        fs::write(&source, b"original").unwrap();
+        let (_, fingerprint) = read_document(&source).unwrap();
+        let destination = prepare_document_rename(&source, "race.md", &fingerprint).unwrap();
+        fs::write(&destination, b"other application").unwrap();
+        assert!(move_file_exclusive(&source, &destination).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        assert_eq!(fs::read(&destination).unwrap(), b"other application");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rename_rejects_readonly_files() {
+        let directory = test_directory("rename-readonly");
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("original.md");
+        fs::write(&source, b"original").unwrap();
+        let (_, fingerprint) = read_document(&source).unwrap();
+        let original_permissions = fs::metadata(&source).unwrap().permissions();
+        let mut permissions = original_permissions.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(&source, permissions).unwrap();
+        assert!(prepare_document_rename(&source, "new.md", &fingerprint).is_err());
+        fs::set_permissions(&source, original_permissions).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rename_supports_case_only_changes_on_windows() {
+        let directory = test_directory("rename-case");
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("original.md");
+        fs::write(&source, b"original").unwrap();
+        let (_, fingerprint) = read_document(&source).unwrap();
+        let destination = prepare_document_rename(&source, "ORIGINAL.MD", &fingerprint).unwrap();
+        move_file_exclusive(&source, &destination).unwrap();
+        assert_eq!(
+            fs::read_dir(&directory)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .file_name(),
+            "ORIGINAL.MD"
+        );
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

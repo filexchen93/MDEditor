@@ -27,6 +27,7 @@ import {
   type WorkspaceSearchEvent,
   type WorkspaceSearchMatch,
   type WorkspaceSearchOptions,
+  type WorkspaceDocumentMovePreview,
   type PandocStatus,
 } from "@mdeditor/document-session";
 import {
@@ -67,6 +68,7 @@ import type { AppCommand } from "./command-model.js";
 import { ImageOperations } from "./image-operations.js";
 import { PersonalDictionary } from "./personal-dictionary.js";
 import { SplitPreview } from "./split-preview.js";
+import { RenameDocument } from "./rename-document.js";
 import {
   installDocumentTheme,
   installTrustedDocumentCss,
@@ -483,6 +485,13 @@ export function AppShell({
   );
   const getSourceEditor = useCallback(() => editor.current, []);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [renameDocumentTarget, setRenameDocumentTarget] = useState<{
+    documentId: string;
+    path: string;
+  } | null>(null);
+  const [renameDocumentError, setRenameDocumentError] = useState<string | null>(
+    null,
+  );
   const [imageOperations, setImageOperations] = useState<{
     documentId: string;
     target: MarkdownImageTarget;
@@ -1261,12 +1270,13 @@ export function AppShell({
         ({ session: tabSession }) => isDirty(tabSession),
       );
       if (dirtyTabs.length === 0) return;
-      const signature = dirtyTabs
-        .map(
-          ({ id, session: tabSession }) =>
-            `${id}:${tabSession.currentRevision}`,
-        )
-        .join("|");
+      const signature = JSON.stringify(
+        dirtyTabs.map(({ id, session: tabSession }) => [
+          id,
+          tabSession.currentRevision,
+          tabSession.path,
+        ]),
+      );
       if (signature === lastRecoverySignature.current) return;
 
       const documents = dirtyTabs.map(({ id, session: tabSession }) => ({
@@ -2876,6 +2886,140 @@ export function AppShell({
       });
   }
 
+  function openRenameDocument() {
+    if (
+      !documentAdapter ||
+      busy ||
+      !recoveryReady ||
+      session.readOnly ||
+      session.path === null ||
+      session.diskFingerprint === null
+    )
+      return;
+    setRenameDocumentError(null);
+    setRenameDocumentTarget({
+      documentId: activeDocumentId,
+      path: session.path,
+    });
+  }
+
+  async function renameCurrentDocument(newName: string) {
+    const target = renameDocumentTarget;
+    const tab = getActiveWorkspaceTab(workspaceRef.current);
+    if (
+      !documentAdapter ||
+      busy ||
+      target === null ||
+      target.documentId !== tab.id ||
+      target.path !== tab.session.path ||
+      tab.session.readOnly ||
+      tab.session.diskFingerprint === null
+    )
+      return;
+    if (autoSaveInFlight.current) {
+      setRenameDocumentError("自动保存正在完成，请稍后再重命名。");
+      return;
+    }
+    setBusy(true);
+    setRenameDocumentError(null);
+    try {
+      const folder = folderWorkspaceRef.current;
+      const original = target.path;
+      const normalizedPath = original.replaceAll("\\", "/");
+      const rootPrefix =
+        folder === null
+          ? ""
+          : `${folder.root.replaceAll("\\", "/").replace(/\/+$/u, "")}/`;
+      const windowsPath = /^(?:[a-z]:[\\/]|\\\\)/iu.test(original);
+      const inWorkspace =
+        folder !== null &&
+        (windowsPath
+          ? normalizedPath
+              .toLocaleLowerCase()
+              .startsWith(rootPrefix.toLocaleLowerCase())
+          : normalizedPath.startsWith(rootPrefix));
+      const caseOnlyRename =
+        windowsPath &&
+        getDocumentName(original).toLocaleLowerCase() ===
+          newName.toLocaleLowerCase();
+      let expectedLinkPreview: WorkspaceDocumentMovePreview | undefined;
+      if (inWorkspace && !caseOnlyRename) {
+        const relativePath = normalizedPath.slice(rootPrefix.length);
+        const destinationPath = `${relativePath.slice(0, relativePath.lastIndexOf("/") + 1)}${newName}`;
+        expectedLinkPreview =
+          await documentAdapter.previewWorkspaceDocumentMove(
+            folder.root,
+            relativePath,
+            destinationPath,
+          );
+        if (expectedLinkPreview.truncated)
+          throw new Error("链接检查达到安全上限，未重命名文件。");
+        const affectedOpen = expectedLinkPreview.updates.find((update) =>
+          workspaceRef.current.tabs.some(
+            ({ session: current }) =>
+              current.path !== null &&
+              pathIsWithinWorkspaceEntry(
+                current.path,
+                folder.root,
+                update.documentRelativePath,
+              ),
+          ),
+        );
+        if (affectedOpen !== undefined)
+          throw new Error(
+            `需要更新链接的文档“${affectedOpen.documentRelativePath}”仍在标签页中打开；请先关闭后使用工作区的“移动 / 重命名”。`,
+          );
+        if (
+          expectedLinkPreview.updates.length > 0 &&
+          !(await confirmAction(
+            `重命名将更新 ${new Set(expectedLinkPreview.updates.map((update) => update.documentRelativePath)).size} 个文档中的 ${expectedLinkPreview.updates.length} 个链接：\n\n${expectedLinkPreview.updates
+              .slice(0, 5)
+              .map(
+                (update) =>
+                  `${update.documentRelativePath}：${update.fromTarget} → ${update.toTarget}`,
+              )
+              .join("\n")}\n\n确定重命名并更新链接吗？`,
+          ))
+        )
+          return;
+      }
+      const renamed = await documentAdapter.renameDocument({
+        path: original,
+        newName,
+        expectedFingerprint: tab.session.diskFingerprint,
+        ...(expectedLinkPreview === undefined
+          ? {}
+          : { workspaceRoot: folder!.root, expectedLinkPreview }),
+      });
+      // Relocation retains dirty revisions, editor history, selection and text.
+      dispatchWorkspace({
+        type: "relocate",
+        relocations: [{ fromPath: original, toPath: renamed.path }],
+      });
+      setRenameDocumentTarget(null);
+      window.requestAnimationFrame(() => editor.current?.focus());
+      refreshRecentDocuments();
+      setNotice(
+        `已重命名为“${newName}”${expectedLinkPreview?.updates.length ? `，并更新 ${expectedLinkPreview.updates.length} 个文档链接` : ""}。`,
+      );
+      if (inWorkspace && folder !== null) {
+        try {
+          setFolderWorkspace(
+            await documentAdapter.refreshWorkspace(folder.root),
+          );
+        } catch (problem) {
+          setNotice(
+            `已重命名为“${newName}”，但刷新文件列表失败：${getErrorMessage(problem)}`,
+          );
+        }
+      }
+    } catch (problem) {
+      setRenameDocumentError(getErrorMessage(problem));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveDocument(saveAs = false) {
     const sourceEditor = editor.current;
     if (!documentAdapter || !sourceEditor || busy || session.readOnly) return;
@@ -3213,6 +3357,17 @@ export function AppShell({
         void saveDocument(true);
       },
     },
+    {
+      id: "renameDocument",
+      label: "文件：重命名",
+      keywords: "rename file 文件名",
+      disabled:
+        nativeUnavailable ||
+        session.readOnly ||
+        session.path === null ||
+        session.diskFingerprint === null,
+      run: openRenameDocument,
+    },
     ...formattingActions.map((action): AppCommand => ({
       id: `format-${action.command}`,
       label: `格式：${action.label}`,
@@ -3533,6 +3688,30 @@ export function AppShell({
                 }}
               >
                 另存为
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !documentAdapter ||
+                  busy ||
+                  !recoveryReady ||
+                  session.readOnly ||
+                  session.path === null ||
+                  session.diskFingerprint === null
+                }
+                title={
+                  session.path === null
+                    ? "请先保存文件，再重命名"
+                    : "修改当前文件名"
+                }
+                onClick={(event) => {
+                  openRenameDocument();
+                  event.currentTarget
+                    .closest(".file-menu")
+                    ?.removeAttribute("open");
+                }}
+              >
+                重命名…
               </button>
             </div>
           </details>
@@ -4598,6 +4777,22 @@ export function AppShell({
           ) : null}
         </div>
       </section>
+      {renameDocumentTarget?.documentId === activeDocumentId ? (
+        <RenameDocument
+          key={renameDocumentTarget.documentId}
+          name={getDocumentName(renameDocumentTarget.path)}
+          path={renameDocumentTarget.path}
+          busy={busy}
+          error={renameDocumentError}
+          onRename={(name) => {
+            void renameCurrentDocument(name);
+          }}
+          onClose={() => {
+            setRenameDocumentTarget(null);
+            window.requestAnimationFrame(() => editor.current?.focus());
+          }}
+        />
+      ) : null}
       {commandPaletteOpen ? (
         <CommandPalette
           commands={commands}

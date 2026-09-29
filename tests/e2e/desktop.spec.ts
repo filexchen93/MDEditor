@@ -69,6 +69,8 @@ interface NativeMockState {
   readonly commands: readonly string[];
   readonly confirmationMessages: readonly string[];
   readonly externalUrls: readonly string[];
+  readonly renamedPaths: readonly { fromPath: string; toPath: string }[];
+  readonly lastSavedPath: string | null;
 }
 
 interface NativeAdapterMockOptions {
@@ -82,6 +84,8 @@ interface NativeAdapterMockOptions {
   readonly failWorkspaceImageRead?: boolean;
   readonly pandocAvailable?: boolean;
   readonly failExternalUrlOpen?: boolean;
+  readonly renameDocumentFailures?: number;
+  readonly renameLinkPreview?: "closed" | "open" | "truncated";
 }
 
 async function installNativeAdapterMock(
@@ -101,6 +105,8 @@ async function installNativeAdapterMock(
         commands: string[];
         confirmationMessages: string[];
         externalUrls: string[];
+        renamedPaths: { fromPath: string; toPath: string }[];
+        lastSavedPath: string | null;
       }
 
       const emptyState = (): MutableNativeMockState => ({
@@ -114,6 +120,8 @@ async function installNativeAdapterMock(
         commands: [],
         confirmationMessages: [],
         externalUrls: [],
+        renamedPaths: [],
+        lastSavedPath: null,
       });
       const loadState = (): MutableNativeMockState => {
         try {
@@ -129,6 +137,7 @@ async function installNativeAdapterMock(
         localStorage.setItem(stateKey, JSON.stringify(state));
       let confirmationIndex = 0;
       let saveDocumentFailuresRemaining = options.saveDocumentFailures ?? 0;
+      let renameDocumentFailuresRemaining = options.renameDocumentFailures ?? 0;
       let workspaceRevision = 0;
       const importedImageDataNames = new Map<string, number>();
       const createdWorkspaceEntries: Array<{
@@ -645,6 +654,22 @@ async function installNativeAdapterMock(
                 const destinationRelativePath =
                   args.destinationRelativePath as string;
                 saveState(state);
+                if (options.renameLinkPreview !== undefined)
+                  return {
+                    updates: [
+                      {
+                        documentRelativePath:
+                          options.renameLinkPreview === "open"
+                            ? "指南/开始.md"
+                            : "关联.md",
+                        line: 1,
+                        column: 1,
+                        fromTarget: "指南/开始.md",
+                        toTarget: destinationRelativePath,
+                      },
+                    ],
+                    truncated: options.renameLinkPreview === "truncated",
+                  };
                 return {
                   updates:
                     destinationRelativePath === "图片/开始.md"
@@ -885,6 +910,47 @@ async function installNativeAdapterMock(
                     )
                   ] ?? "Ok"
                 );
+              case "rename_document": {
+                if (renameDocumentFailuresRemaining > 0) {
+                  renameDocumentFailuresRemaining -= 1;
+                  saveState(state);
+                  throw new Error("目标文件已存在，不会覆盖");
+                }
+                const request = args.request as {
+                  path: string;
+                  newName: string;
+                  expectedFingerprint: string;
+                };
+                const split = Math.max(
+                  request.path.lastIndexOf("\\"),
+                  request.path.lastIndexOf("/"),
+                );
+                const path = `${request.path.slice(0, split + 1)}${request.newName}`;
+                const relative = request.path.startsWith(`${workspaceRoot}\\`)
+                  ? request.path
+                      .slice(workspaceRoot.length + 1)
+                      .replaceAll("\\", "/")
+                  : null;
+                const entry = allWorkspaceEntries().find(
+                  (candidate) => candidate.relativePath === relative,
+                );
+                if (entry !== undefined) {
+                  entry.relativePath = `${entry.relativePath.slice(0, entry.relativePath.lastIndexOf("/") + 1)}${request.newName}`;
+                  entry.name = request.newName;
+                }
+                state.renamedPaths.push({
+                  fromPath: request.path,
+                  toPath: path,
+                });
+                state.recent = [
+                  path,
+                  ...state.recent.filter(
+                    (recent) => recent !== request.path && recent !== path,
+                  ),
+                ];
+                saveState(state);
+                return { path, diskFingerprint: request.expectedFingerprint };
+              }
               case "save_document_as": {
                 if (options.cancelSaveAs) {
                   saveState(state);
@@ -895,6 +961,7 @@ async function installNativeAdapterMock(
                 };
                 const path = "C:\\验收\\M4验收.md";
                 state.savedMarkdown = [...request.bytes];
+                state.lastSavedPath = path;
                 state.recent = [path];
                 saveState(state);
                 return { path, diskFingerprint: "mock-fingerprint-1" };
@@ -910,6 +977,7 @@ async function installNativeAdapterMock(
                   readonly path: string;
                 };
                 state.savedMarkdown = [...request.bytes];
+                state.lastSavedPath = request.path;
                 state.recent = [request.path];
                 saveState(state);
                 return {
@@ -4766,6 +4834,239 @@ test("image operations edit and replace a single reference, reveal its file, and
   await expect.poll(() => readEditorSource(editor)).toBe(source);
   expect((await readNativeMockState(page)).savedMarkdown).toBeNull();
 });
+
+test("file rename keeps dirty text, undo, recovery and saves at the new path", async ({
+  page,
+}, testInfo) => {
+  const initial = "# 中文原稿\n\n正文";
+  await installNativeAdapterMock(page, { startupMarkdown: initial });
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await expect.poll(() => readEditorSource(editor)).toBe(initial);
+  await editor.click();
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText("追加");
+  // Ensure rename updates an existing snapshot even with no new text revision.
+  await expect
+    .poll(async () => {
+      const recovery = (await readNativeMockState(page)).recovery;
+      return recovery === null
+        ? null
+        : parseRecoverySnapshot(new Uint8Array(recovery)).documents[0]?.session
+            .path;
+    })
+    .toBe("C:\\验收\\启动.md");
+  await clickFileAction(page, "重命名…");
+  const dialog = page.getByRole("dialog", { name: "重命名文件" });
+  const name = dialog.getByRole("textbox", { name: "新文件名" });
+  await expect(name).toBeFocused();
+  expect(
+    await name.evaluate((element: HTMLInputElement) => [
+      element.selectionStart,
+      element.selectionEnd,
+    ]),
+  ).toEqual([0, 2]);
+  await name.fill("中文 新名称");
+  await page.screenshot({ path: testInfo.outputPath("rename-dialog.png") });
+  await name.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await expect(
+    page.getByRole("tab", { name: /中文 新名称\.md/ }),
+  ).toBeVisible();
+  await expect.poll(() => readEditorSource(editor)).toBe(`${initial}追加`);
+  const renamed = await readNativeMockState(page);
+  expect(renamed.savedMarkdown).toBeNull();
+  expect(renamed.recent).toEqual(["C:\\验收\\中文 新名称.md"]);
+  expect(renamed.renamedPaths).toEqual([
+    { fromPath: "C:\\验收\\启动.md", toPath: "C:\\验收\\中文 新名称.md" },
+  ]);
+  await expect
+    .poll(async () => (await readNativeMockState(page)).recovery)
+    .not.toBeNull();
+  await expect
+    .poll(async () => {
+      const recovery = (await readNativeMockState(page)).recovery;
+      return recovery === null
+        ? null
+        : parseRecoverySnapshot(new Uint8Array(recovery)).documents[0]?.session
+            .path;
+    })
+    .toBe("C:\\验收\\中文 新名称.md");
+  await editor.press("ControlOrMeta+z");
+  await expect.poll(() => readEditorSource(editor)).toBe(initial);
+  await editor.press(redoShortcut);
+  await expect.poll(() => readEditorSource(editor)).toBe(`${initial}追加`);
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect
+    .poll(async () => (await readNativeMockState(page)).lastSavedPath)
+    .toBe("C:\\验收\\中文 新名称.md");
+  expect(
+    new TextDecoder().decode(
+      new Uint8Array((await readNativeMockState(page)).savedMarkdown!),
+    ),
+  ).toBe(`${initial}追加`);
+});
+
+test("file rename validates names, cancels cleanly and retries a collision", async ({
+  page,
+}, testInfo) => {
+  await installNativeAdapterMock(page, {
+    startupMarkdown: "# 保留正文",
+    renameDocumentFailures: 1,
+  });
+  await page.setViewportSize({ width: 480, height: 850 });
+  await page.goto("/");
+  const settings = page
+    .locator("details.settings-menu > summary")
+    .filter({ hasText: /^设置$/u });
+  await settings.click();
+  await page.getByLabel("主题", { exact: true }).selectOption("dark");
+  await settings.click();
+  await clickFileAction(page, "重命名…");
+  const dialog = page.getByRole("dialog", { name: "重命名文件" });
+  const name = dialog.getByRole("textbox", { name: "新文件名" });
+  await name.fill("../越界.md");
+  await expect(
+    dialog.getByRole("button", { name: "重命名", exact: true }),
+  ).toBeDisabled();
+  await expect(dialog.getByRole("alert")).toContainText("路径");
+  await name.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("textbox", { name: "Markdown 源码编辑器" }),
+  ).toBeFocused();
+  expect((await readNativeMockState(page)).commands).not.toContain(
+    "rename_document",
+  );
+  await page.getByRole("button", { name: "命令", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "命令面板" })
+    .getByRole("searchbox")
+    .fill("重命名");
+  await page.getByRole("button", { name: /文件：重命名/ }).click();
+  await name.fill("新名字.md");
+  await name.press("Enter");
+  await expect(dialog.getByRole("alert")).toContainText("目标文件已存在");
+  await page.screenshot({
+    path: testInfo.outputPath("rename-dialog-dark-narrow.png"),
+  });
+  await expect(page.getByRole("tab", { name: /启动\.md/ })).toBeVisible();
+  expect((await readNativeMockState(page)).renamedPaths).toHaveLength(0);
+  await name.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: /新名字\.md/ })).toBeVisible();
+  await expect
+    .poll(() =>
+      readEditorSource(
+        page.getByRole("textbox", { name: "Markdown 源码编辑器" }),
+      ),
+    )
+    .toBe("# 保留正文");
+});
+
+test("file rename is unavailable until an untitled document has been saved", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page);
+  await page.goto("/");
+  await openFileMenu(page);
+  await expect(
+    page
+      .locator(".file-menu")
+      .getByRole("button", { name: "重命名…", exact: true }),
+  ).toBeDisabled();
+  expect((await readNativeMockState(page)).commands).not.toContain(
+    "rename_document",
+  );
+});
+
+test("workspace file rename refreshes the tree while retaining dirty edits", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page);
+  await page.goto("/");
+  await clickFileAction(page, "打开文件夹");
+  const workspace = page.getByRole("complementary", { name: "工作区文件" });
+  await workspace.getByRole("button", { name: "开始.md", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  const original = await readEditorSource(editor);
+  await editor.click();
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText("未保存的修改");
+  await clickFileAction(page, "重命名…");
+  const dialog = page.getByRole("dialog", { name: "重命名文件" });
+  await dialog.getByRole("textbox", { name: "新文件名" }).fill("重命名.md");
+  await dialog.getByRole("button", { name: "重命名", exact: true }).click();
+  await expect(
+    workspace.getByRole("button", { name: "重命名.md", exact: true }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "开始.md", exact: true }),
+  ).toHaveCount(0);
+  await expect
+    .poll(() => readEditorSource(editor))
+    .toBe(`${original}未保存的修改`);
+  expect((await readNativeMockState(page)).savedMarkdown).toBeNull();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect
+    .poll(async () => (await readNativeMockState(page)).lastSavedPath)
+    .toBe("C:\\文档 仓库\\指南\\重命名.md");
+});
+
+test("workspace file rename confirms link changes and preserves the file on cancellation", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page, {
+    renameLinkPreview: "closed",
+    confirmationResults: ["Cancel", "Ok"],
+  });
+  await page.goto("/");
+  await clickFileAction(page, "打开文件夹");
+  await page
+    .getByRole("complementary", { name: "工作区文件" })
+    .getByRole("button", { name: "开始.md", exact: true })
+    .click();
+  await clickFileAction(page, "重命名…");
+  const dialog = page.getByRole("dialog", { name: "重命名文件" });
+  await dialog.getByRole("textbox", { name: "新文件名" }).fill("新章节.md");
+  await dialog.getByRole("button", { name: "重命名", exact: true }).click();
+  await expect(
+    dialog.getByRole("button", { name: "重命名", exact: true }),
+  ).toBeEnabled();
+  expect((await readNativeMockState(page)).renamedPaths).toHaveLength(0);
+  expect(
+    (await readNativeMockState(page)).confirmationMessages.at(-1),
+  ).toContain("关联.md");
+  await dialog.getByRole("button", { name: "重命名", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("status")).toContainText("更新 1 个文档链接");
+});
+
+for (const preview of ["open", "truncated"] as const) {
+  test(`workspace file rename rejects ${preview} link updates`, async ({
+    page,
+  }) => {
+    await installNativeAdapterMock(page, { renameLinkPreview: preview });
+    await page.goto("/");
+    await clickFileAction(page, "打开文件夹");
+    await page
+      .getByRole("complementary", { name: "工作区文件" })
+      .getByRole("button", { name: "开始.md", exact: true })
+      .click();
+    await clickFileAction(page, "重命名…");
+    const dialog = page.getByRole("dialog", { name: "重命名文件" });
+    await dialog.getByRole("textbox", { name: "新文件名" }).fill("新章节.md");
+    await dialog.getByRole("button", { name: "重命名", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      preview === "open" ? "仍在标签页中打开" : "安全上限",
+    );
+    expect((await readNativeMockState(page)).renamedPaths).toHaveLength(0);
+    expect((await readNativeMockState(page)).commands).not.toContain(
+      "rename_document",
+    );
+  });
+}
 
 for (const mode of ["混合", "双栏"] as const) {
   test(`code copy preserves content and source in ${mode} preview`, async ({

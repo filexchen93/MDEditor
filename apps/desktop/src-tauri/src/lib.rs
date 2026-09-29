@@ -21,7 +21,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use notify::RecommendedWatcher;
 
-use crate::file_io::{atomic_save, read_document};
+use crate::file_io::{atomic_save, move_file_exclusive, prepare_document_rename, read_document};
 use crate::workspace_io::{
     consolidate_workspace_images as consolidate_workspace_images_on_disk,
     copy_workspace_entry as copy_workspace_entry_on_disk, copy_workspace_image_and_rewrite,
@@ -36,12 +36,13 @@ use crate::workspace_io::{
     preview_workspace_document_move as preview_workspace_document_move_on_disk,
     preview_workspace_image_consolidation as preview_workspace_image_consolidation_on_disk,
     preview_workspace_image_move as preview_workspace_image_move_on_disk,
-    resolve_workspace_document_link, resolve_workspace_entry, resolve_workspace_file,
-    resolve_workspace_image_link, search_workspace, validate_workspace_document, watch_workspace,
-    WorkspaceDocumentMovePreview, WorkspaceEntry, WorkspaceImageConsolidationPreview,
-    WorkspaceImageInspection, WorkspaceImageMovePreview, WorkspaceImageReference,
-    WorkspaceImageReferenceInspection, WorkspaceSearchCompletion, WorkspaceSearchMatch,
-    WorkspaceSearchOptions, MAX_WORKSPACE_ENTRIES, MAX_WORKSPACE_IMAGE_PREVIEW_BYTES,
+    rename_workspace_document_and_rewrite, resolve_workspace_document_link,
+    resolve_workspace_entry, resolve_workspace_file, resolve_workspace_image_link,
+    search_workspace, validate_workspace_document, watch_workspace, WorkspaceDocumentMovePreview,
+    WorkspaceEntry, WorkspaceImageConsolidationPreview, WorkspaceImageInspection,
+    WorkspaceImageMovePreview, WorkspaceImageReference, WorkspaceImageReferenceInspection,
+    WorkspaceSearchCompletion, WorkspaceSearchMatch, WorkspaceSearchOptions, MAX_WORKSPACE_ENTRIES,
+    MAX_WORKSPACE_IMAGE_PREVIEW_BYTES,
 };
 
 const RECOVERY_DIRECTORY: &str = "recovery";
@@ -98,6 +99,16 @@ struct SaveDocumentRequest {
 struct SaveDocumentAsRequest {
     bytes: Vec<u8>,
     suggested_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameDocumentRequest {
+    path: String,
+    new_name: String,
+    expected_fingerprint: String,
+    workspace_root: Option<String>,
+    expected_link_preview: Option<WorkspaceDocumentMovePreview>,
 }
 
 #[derive(Deserialize)]
@@ -1549,6 +1560,71 @@ async fn save_document(
 }
 
 #[tauri::command]
+async fn rename_document(
+    app: AppHandle,
+    authorized_paths: State<'_, AuthorizedPaths>,
+    authorized_roots: State<'_, AuthorizedRoots>,
+    request: RenameDocumentRequest,
+) -> Result<SavedDocumentResponse, String> {
+    let source = normalize_existing_path(Path::new(&request.path))?;
+    let mut paths = authorized_paths
+        .0
+        .lock()
+        .map_err(|_| "文件授权状态不可用".to_owned())?;
+    if !paths.contains(&source) {
+        return Err("拒绝重命名未经文件选择器授权的文档".to_owned());
+    }
+    let destination =
+        prepare_document_rename(&source, &request.new_name, &request.expected_fingerprint)?;
+    if !workspace_io::is_markdown_path(&destination) {
+        return Err("重命名后必须保留 Markdown 扩展名".to_owned());
+    }
+    if let Some(root) = request.workspace_root {
+        let root = normalize_existing_path(Path::new(&root))?;
+        if !is_authorized_root(&authorized_roots, &root)? {
+            return Err("拒绝在未经授权的工作区中更新重命名链接".to_owned());
+        }
+        let source_relative = source
+            .strip_prefix(&root)
+            .map_err(|_| "文档不在指定工作区内".to_owned())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let destination_relative = destination
+            .strip_prefix(&root)
+            .map_err(|_| "目标不在指定工作区内".to_owned())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let preview = preview_workspace_document_move_on_disk(
+            &root,
+            &source_relative,
+            &destination_relative,
+        )?;
+        if request.expected_link_preview.as_ref() != Some(&preview) || preview.truncated {
+            return Err("文档链接已变化，请重新检查后再重命名".to_owned());
+        }
+        rename_workspace_document_and_rewrite(
+            &root,
+            &source_relative,
+            &destination_relative,
+            |path| paths.contains(path),
+        )?;
+    } else {
+        if request.expected_link_preview.is_some() {
+            return Err("链接更新缺少已授权的工作区".to_owned());
+        }
+        move_file_exclusive(&source, &destination)
+            .map_err(|error| format!("重命名失败，目标已存在或文件无法移动：{error}"))?;
+    }
+    relocate_authorized_paths(&mut paths, &source, &destination);
+    drop(paths);
+    relocate_recent_documents(&app, &source, &destination);
+    Ok(SavedDocumentResponse {
+        path: display_path(&destination),
+        disk_fingerprint: request.expected_fingerprint,
+    })
+}
+
+#[tauri::command]
 async fn save_document_as(
     app: AppHandle,
     authorized_paths: State<'_, AuthorizedPaths>,
@@ -1938,6 +2014,7 @@ pub fn run() {
             open_recent_document,
             list_recent_documents,
             save_document,
+            rename_document,
             save_document_as,
             export_html,
             export_image,

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::file_io::{atomic_save, read_document};
+use crate::file_io::{atomic_save, move_file_exclusive, read_document};
 
 pub(crate) const MAX_WORKSPACE_DEPTH: usize = 64;
 pub(crate) const MAX_WORKSPACE_ENTRIES: usize = 20_000;
@@ -125,7 +125,7 @@ pub(crate) struct WorkspaceImageReferenceInspection {
     pub(crate) truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceDocumentLinkUpdate {
     pub(crate) document_relative_path: String,
@@ -135,7 +135,7 @@ pub(crate) struct WorkspaceDocumentLinkUpdate {
     pub(crate) to_target: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceDocumentMovePreview {
     pub(crate) updates: Vec<WorkspaceDocumentLinkUpdate>,
@@ -1705,6 +1705,43 @@ pub(crate) fn move_workspace_document_and_rewrite<F>(
     root: &Path,
     source_relative: &str,
     destination_relative: &str,
+    is_document_open: F,
+) -> Result<(PathBuf, PathBuf, Vec<String>), String>
+where
+    F: FnMut(&Path) -> bool,
+{
+    move_workspace_document_and_rewrite_impl(
+        root,
+        source_relative,
+        destination_relative,
+        false,
+        is_document_open,
+    )
+}
+
+pub(crate) fn rename_workspace_document_and_rewrite<F>(
+    root: &Path,
+    source_relative: &str,
+    destination_relative: &str,
+    is_document_open: F,
+) -> Result<(PathBuf, PathBuf, Vec<String>), String>
+where
+    F: FnMut(&Path) -> bool,
+{
+    move_workspace_document_and_rewrite_impl(
+        root,
+        source_relative,
+        destination_relative,
+        true,
+        is_document_open,
+    )
+}
+
+fn move_workspace_document_and_rewrite_impl<F>(
+    root: &Path,
+    source_relative: &str,
+    destination_relative: &str,
+    allow_open_source: bool,
     mut is_document_open: F,
 ) -> Result<(PathBuf, PathBuf, Vec<String>), String>
 where
@@ -1712,6 +1749,9 @@ where
 {
     let (source, destination) =
         workspace_document_move_paths(root, source_relative, destination_relative)?;
+    if allow_open_source && (!source.is_file() || source.parent() != destination.parent()) {
+        return Err("重命名只能修改同一目录中的文档名称".to_owned());
+    }
     let (documents, truncated) =
         collect_workspace_document_move_rewrites(root, &source, &destination)?;
     if truncated {
@@ -1733,14 +1773,18 @@ where
             continue;
         }
         let path = resolve_workspace_file(root, &entry.relative_path)?;
-        if path.starts_with(&source) && is_document_open(&path) {
+        if path.starts_with(&source)
+            && is_document_open(&path)
+            && !(allow_open_source && path == source)
+        {
             return Err(format!(
                 "待移动范围内的文档“{}”仍在标签页中打开；请先关闭后再移动",
                 entry.relative_path
             ));
         }
     }
-    fs::rename(&source, &destination).map_err(|error| format!("移动文档失败：{error}"))?;
+    move_document_entry_exclusive(&source, &destination)
+        .map_err(|error| format!("移动文档失败：{error}"))?;
     let mut saved = Vec::new();
     for (index, document) in documents.iter().enumerate() {
         let relocated_path = relocated_workspace_path(&document.path, &source, &destination);
@@ -1769,7 +1813,7 @@ where
                         ));
                     }
                 }
-                if let Err(rollback_error) = fs::rename(&destination, &source) {
+                if let Err(rollback_error) = move_document_entry_exclusive(&destination, &source) {
                     rollback_errors.push(format!("恢复原文档路径失败：{rollback_error}"));
                 }
                 if rollback_errors.is_empty() {
@@ -1906,6 +1950,14 @@ pub(crate) fn create_workspace_directory(root: &Path, relative: &str) -> Result<
     result
 }
 
+fn move_document_entry_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    if source.is_file() {
+        move_file_exclusive(source, destination)
+    } else {
+        fs::rename(source, destination)
+    }
+}
+
 pub(crate) fn move_workspace_entry(
     root: &Path,
     source_relative: &str,
@@ -1916,7 +1968,8 @@ pub(crate) fn move_workspace_entry(
     if source.is_dir() && destination.starts_with(&source) {
         return Err("不能把文件夹移动到自身内部".to_owned());
     }
-    fs::rename(&source, &destination).map_err(|error| format!("移动工作区条目失败：{error}"))?;
+    move_document_entry_exclusive(&source, &destination)
+        .map_err(|error| format!("移动工作区条目失败：{error}"))?;
     let destination = fs::canonicalize(&destination)
         .map_err(|error| format!("解析移动后的工作区条目失败：{error}"))?;
     Ok((source, destination))
@@ -2821,6 +2874,56 @@ mod tests {
             "[start](../archive/renamed.md#标题)\n"
         );
         fs::remove_dir_all(directory).expect("remove document move fixture");
+    }
+
+    #[test]
+    fn renames_an_open_source_without_rewriting_any_open_document() {
+        let directory = test_directory("rename-open-document");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("source.md"), "# 中文\r\n正文\r\n").unwrap();
+        fs::write(directory.join("index.md"), "[source](source.md)\n").unwrap();
+        let root = fs::canonicalize(&directory).unwrap();
+        let source = root.join("source.md");
+        let before = crate::file_io::read_document(&source).unwrap();
+        let error =
+            super::rename_workspace_document_and_rewrite(&root, "source.md", "renamed.md", |_| {
+                true
+            })
+            .unwrap_err();
+        assert!(error.contains("仍在标签页中打开"));
+        assert_eq!(crate::file_io::read_document(&source).unwrap(), before);
+        super::rename_workspace_document_and_rewrite(&root, "source.md", "renamed.md", |path| {
+            path == source
+        })
+        .unwrap();
+        assert_eq!(
+            crate::file_io::read_document(&root.join("renamed.md")).unwrap(),
+            before
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("index.md")).unwrap(),
+            "[source](renamed.md)\n"
+        );
+
+        fs::write(root.join("self.md"), "[self](self.md)\n").unwrap();
+        let error =
+            super::rename_workspace_document_and_rewrite(&root, "self.md", "new-self.md", |path| {
+                path == root.join("self.md")
+            })
+            .unwrap_err();
+        assert!(error.contains("仍在标签页中打开"));
+        assert!(root.join("self.md").exists());
+        assert!(!root.join("new-self.md").exists());
+        fs::create_dir(root.join("other")).unwrap();
+        assert!(super::rename_workspace_document_and_rewrite(
+            &root,
+            "renamed.md",
+            "other/moved.md",
+            |_| true,
+        )
+        .unwrap_err()
+        .contains("同一目录"));
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

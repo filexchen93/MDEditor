@@ -811,4 +811,85 @@ describe("Native Tauri workflows", () => {
     await workspace.$('[aria-label="全局搜索"]').waitForDisplayed();
     await expectNativeAccessible("workspace search");
   });
+
+  it("renames an authorized file while retaining unsaved text and its native save authorization", async () => {
+    await exactButton("源码").then((button) => button.click());
+    const editor = await $(
+      '.editor-document-host:not([hidden]) [role="textbox"][aria-label="Markdown 源码编辑器"]',
+    );
+    const sourcePath = await $(".document-state").getAttribute("title");
+    const runDirectory = process.env.MDEDITOR_NATIVE_RUN_DIR;
+    // Rust canonicalize returns Windows extended-length paths (\\?\).
+    const fixtureRelative = path.relative(
+      path.resolve(runDirectory),
+      path.resolve(sourcePath.replace(/^\\\\\?\\/u, "")),
+    );
+    assert.ok(
+      fixtureRelative !== "" &&
+        fixtureRelative !== ".." &&
+        !fixtureRelative.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(fixtureRelative),
+      `Rename fixture must remain in the isolated run directory: ${sourcePath}`,
+    );
+    const before = await readFile(sourcePath);
+    const original = await readEditorSource(editor);
+    const edited = `${original}\n重命名保留编辑`;
+    await replaceEditorSource(editor, edited);
+    await openFileMenu();
+    await exactButton("重命名…").then((button) => button.click());
+    const dialog = await $("dialog.rename-document");
+    await dialog.waitForDisplayed();
+    await expectNativeAccessible("rename document");
+    await dialog.$("input").setValue("中文 新名称.md");
+    await browser.saveScreenshot(path.join(runDirectory, "rename-dialog.png"));
+    await exactButton("重命名").then((button) => button.click());
+    await dialog.waitForDisplayed({ reverse: true });
+    const destination = path.join(path.dirname(sourcePath), "中文 新名称.md");
+    await waitForSource(editor, edited);
+    await browser.waitUntil(
+      async () =>
+        (await $(".document-state").getAttribute("title")) === destination,
+    );
+    assert.deepEqual(await readFile(destination), before);
+    await assert.rejects(readFile(sourcePath), { code: "ENOENT" });
+    await browser.waitUntil(async () => {
+      const snapshot = await readRecoverySnapshot();
+      const active = snapshot.documents.find(
+        ({ session }) => session.id === snapshot.activeId,
+      );
+      return active?.session.path === destination && active.text === edited;
+    });
+    const recovery = await readRecoverySnapshot();
+    assert.equal(
+      recovery.documents.find(({ session }) => session.id === recovery.activeId)
+        .session.path,
+      destination,
+    );
+    await dispatchEditorShortcut(editor, "z");
+    await waitForSource(editor, original);
+    await replaceEditorSource(editor, edited);
+    await exactButton("保存").then((button) => button.click());
+    await browser.waitUntil(
+      async () => (await readFile(destination, "utf8")) === edited,
+    );
+
+    const unauthorized = path.join(runDirectory, "unauthorized.md");
+    await writeFile(unauthorized, "unopened document");
+    const rejected = await browser.execute(async (file) => {
+      try {
+        await window.__TAURI_INTERNALS__.invoke("rename_document", {
+          request: {
+            path: file,
+            newName: "unauthorized-new.md",
+            expectedFingerprint: "bogus",
+          },
+        });
+        return "unexpected success";
+      } catch (error) {
+        return String(error);
+      }
+    }, unauthorized);
+    assert.match(rejected, /未经文件选择器授权/u);
+    assert.equal(await readFile(unauthorized, "utf8"), "unopened document");
+  });
 });

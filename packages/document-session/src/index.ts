@@ -45,6 +45,7 @@ export type {
   SaveDocumentAsRequest,
   SaveDocumentRequest,
   SavedDocumentFile,
+  RenameDocumentRequest,
   WorkspaceEntry,
   WorkspaceEntryKind,
   WorkspaceDocumentLinkUpdate,

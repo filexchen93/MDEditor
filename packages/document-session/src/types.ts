@@ -190,6 +190,14 @@ export interface SavedDocumentFile {
   readonly diskFingerprint: string;
 }
 
+export interface RenameDocumentRequest {
+  readonly path: string;
+  readonly newName: string;
+  readonly expectedFingerprint: string;
+  readonly workspaceRoot?: string;
+  readonly expectedLinkPreview?: WorkspaceDocumentMovePreview;
+}
+
 export interface ExportHtmlRequest {
   readonly bytes: Uint8Array;
   readonly suggestedName: string;
@@ -373,6 +381,9 @@ export interface DocumentAdapter {
   readonly listRecentDocuments: () => Promise<readonly string[]>;
   readonly saveDocument: (
     request: SaveDocumentRequest,
+  ) => Promise<SavedDocumentFile>;
+  readonly renameDocument: (
+    request: RenameDocumentRequest,
   ) => Promise<SavedDocumentFile>;
   readonly saveDocumentAs: (
     request: SaveDocumentAsRequest,
