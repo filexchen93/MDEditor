@@ -10,6 +10,16 @@ import {
 } from "./settings.js";
 
 describe("application settings", () => {
+  it("restores sessions by default and respects an explicit opt out", () => {
+    expect(parseAppSettings("{}").restoreSessionEnabled).toBe(true);
+    expect(
+      parseAppSettings('{"restoreSessionEnabled":false}').restoreSessionEnabled,
+    ).toBe(false);
+    expect(
+      parseAppSettings('{"restoreSessionEnabled":"false"}')
+        .restoreSessionEnabled,
+    ).toBe(true);
+  });
   it("enables wrapping when upgrading an existing settings profile", () => {
     vi.stubGlobal("localStorage", {
       getItem: (key: string) =>

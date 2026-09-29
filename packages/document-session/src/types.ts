@@ -183,6 +183,49 @@ export interface SaveDocumentRequest {
 export interface SaveDocumentAsRequest {
   readonly bytes: Uint8Array;
   readonly suggestedName: string;
+  readonly protectedPath?: string;
+}
+
+export class DocumentConflictError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "DocumentConflictError";
+  }
+}
+
+export interface ApplicationDocumentPosition {
+  readonly anchor: number;
+  readonly head: number;
+  readonly scrollLine: number;
+  readonly scrollFraction: number;
+  readonly previewLine?: number;
+  readonly previewFraction?: number;
+}
+
+export interface ApplicationSessionDocument {
+  readonly path: string;
+  readonly position: ApplicationDocumentPosition;
+}
+
+export interface ApplicationSession {
+  readonly version: 1;
+  readonly workspaceRoot: string | null;
+  readonly activePath: string | null;
+  readonly editorMode: "source" | "hybrid";
+  readonly viewLayout: "single" | "split";
+  readonly documents: readonly ApplicationSessionDocument[];
+}
+
+export interface RestoredApplicationSession {
+  readonly workspace: OpenedWorkspace | null;
+  readonly activePath: string | null;
+  readonly editorMode: "source" | "hybrid";
+  readonly viewLayout: "single" | "split";
+  readonly documents: readonly {
+    readonly document: OpenedDocumentFile;
+    readonly position: ApplicationDocumentPosition;
+  }[];
+  readonly warnings: readonly string[];
 }
 
 export interface SavedDocumentFile {
@@ -236,6 +279,14 @@ export interface RecoverySnapshot {
  * implementations are responsible for path authorization and atomic writes.
  */
 export interface DocumentAdapter {
+  readonly readAuthorizedDocument: (
+    path: string,
+  ) => Promise<OpenedDocumentFile>;
+  readonly revealDocument: (path: string) => Promise<void>;
+  readonly restoreApplicationSession: () => Promise<RestoredApplicationSession>;
+  readonly saveApplicationSession: (
+    session: ApplicationSession | null,
+  ) => Promise<void>;
   readonly openDocument: () => Promise<OpenedDocumentFile | null>;
   readonly openStartupDocuments: () => Promise<
     readonly ExternalDocumentEvent[]

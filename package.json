@@ -25,6 +25,7 @@
     "build:native-manual": "pnpm build && pnpm --filter @mdeditor/desktop exec tauri build --debug --no-bundle --features test-data-override --config src-tauri/tauri.manual.conf.json --ci",
     "test:native": "wdio run wdio.native.conf.mjs",
     "test:native:restart": "node scripts/native-restart-test.mjs",
+    "test:native:session": "node scripts/native-session-restart-test.mjs",
     "test:native:manual": "pnpm build:native-manual && node scripts/native-manual-acceptance.mjs",
     "test:native:manual:prepare": "pnpm build:native-manual && node scripts/native-manual-acceptance.mjs --prepare-only",
     "test:native:manual:verify": "node scripts/native-manual-evidence.mjs"

@@ -1,3 +1,4 @@
+mod application_session;
 mod file_io;
 mod workspace_io;
 
@@ -21,7 +22,11 @@ use tauri_plugin_dialog::DialogExt;
 
 use notify::RecommendedWatcher;
 
-use crate::file_io::{atomic_save, move_file_exclusive, prepare_document_rename, read_document};
+use crate::application_session::{ApplicationSession, DocumentPosition};
+use crate::file_io::{
+    atomic_save, move_file_exclusive, prepare_document_rename, read_document,
+    read_document_with_limit, SaveError,
+};
 use crate::workspace_io::{
     consolidate_workspace_images as consolidate_workspace_images_on_disk,
     copy_workspace_entry as copy_workspace_entry_on_disk, copy_workspace_image_and_rewrite,
@@ -99,6 +104,39 @@ struct SaveDocumentRequest {
 struct SaveDocumentAsRequest {
     bytes: Vec<u8>,
     suggested_name: String,
+    protected_path: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentSaveError {
+    code: &'static str,
+    message: String,
+}
+impl From<String> for DocumentSaveError {
+    fn from(message: String) -> Self {
+        Self {
+            code: "save-failed",
+            message,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoredSessionDocument {
+    document: OpenDocumentResponse,
+    position: DocumentPosition,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoredApplicationSession {
+    workspace: Option<OpenWorkspaceResponse>,
+    active_path: Option<String>,
+    editor_mode: String,
+    view_layout: String,
+    documents: Vec<RestoredSessionDocument>,
+    warnings: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1192,10 +1230,30 @@ async fn move_workspace_entry(
 mod workspace_authorization_tests {
     use super::{
         contains_authorized_path, relocate_authorized_paths, resolve_reveal_image_path,
-        resolve_scoped_image_link, WorkspaceSearchEvent,
+        resolve_scoped_image_link, validate_copy_destination, WorkspaceSearchEvent,
     };
     use crate::workspace_io::WorkspaceSearchMatch;
     use std::{collections::HashSet, fs, path::PathBuf, time::SystemTime};
+
+    #[test]
+    fn copy_destination_cannot_alias_or_recreate_the_protected_original() {
+        let fixture = std::env::temp_dir().join(format!(
+            "mdeditor-copy-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&fixture).unwrap();
+        let original = fixture.join("原文件.md");
+        fs::write(&original, "external").unwrap();
+        assert!(validate_copy_destination(&fixture.join("./原文件.md"), &original).is_err());
+        assert!(validate_copy_destination(&fixture.join("副本.md"), &original).is_ok());
+        fs::remove_file(&original).unwrap();
+        assert!(validate_copy_destination(&original, &original).is_err());
+        fs::remove_dir_all(fixture).unwrap();
+    }
 
     #[test]
     fn resolves_absolute_images_only_inside_the_document_directory() {
@@ -1543,14 +1601,35 @@ async fn save_document(
     app: AppHandle,
     authorized_paths: State<'_, AuthorizedPaths>,
     request: SaveDocumentRequest,
-) -> Result<SavedDocumentResponse, String> {
-    let path = normalize_existing_path(Path::new(&request.path))?;
-    if !is_authorized(&authorized_paths, &path)? {
-        return Err("拒绝写入未经文件选择器授权的路径".to_owned());
+) -> Result<SavedDocumentResponse, DocumentSaveError> {
+    let issued = Path::new(&request.path);
+    if !is_authorized(&authorized_paths, issued)? {
+        return Err("拒绝写入未经文件选择器授权的路径".to_owned().into());
+    }
+    let path = fs::canonicalize(issued).map_err(|error| DocumentSaveError {
+        code: if error.kind() == io::ErrorKind::NotFound {
+            "external-change"
+        } else {
+            "save-failed"
+        },
+        message: format!("无法读取原文件，当前编辑仍保留：{error}"),
+    })?;
+    if path != issued {
+        return Err(DocumentSaveError {
+            code: "external-change",
+            message: "原文件路径已被其他程序替换，当前编辑仍保留".to_owned(),
+        });
     }
 
     let disk_fingerprint = atomic_save(&path, &request.bytes, Some(&request.expected_fingerprint))
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| DocumentSaveError {
+            code: if matches!(error, SaveError::Conflict) {
+                "external-change"
+            } else {
+                "save-failed"
+            },
+            message: error.to_string(),
+        })?;
     let _ = remember_recent_document(&app, &path);
 
     Ok(SavedDocumentResponse {
@@ -1630,6 +1709,10 @@ async fn save_document_as(
     authorized_paths: State<'_, AuthorizedPaths>,
     request: SaveDocumentAsRequest,
 ) -> Result<Option<SavedDocumentResponse>, String> {
+    #[cfg(feature = "webdriver")]
+    if let Some(path) = std::env::var_os("MDEDITOR_NATIVE_SAVE_COPY_PATH") {
+        return save_document_copy(&app, &authorized_paths, request, &PathBuf::from(path));
+    }
     let selected = app
         .dialog()
         .file()
@@ -1643,7 +1726,19 @@ async fn save_document_as(
     let selected = selected
         .into_path()
         .map_err(|_| "当前只支持保存到本地文件".to_owned())?;
-    let path = normalize_destination_path(&selected)?;
+    save_document_copy(&app, &authorized_paths, request, &selected)
+}
+
+fn save_document_copy(
+    app: &AppHandle,
+    authorized_paths: &State<'_, AuthorizedPaths>,
+    request: SaveDocumentAsRequest,
+    selected: &Path,
+) -> Result<Option<SavedDocumentResponse>, String> {
+    let path = normalize_destination_path(selected)?;
+    if let Some(protected) = request.protected_path {
+        validate_copy_destination(&path, Path::new(&protected))?;
+    }
     let expected_fingerprint = match read_document(&path) {
         Ok((_, fingerprint)) => Some(fingerprint),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -1652,13 +1747,180 @@ async fn save_document_as(
     let disk_fingerprint = atomic_save(&path, &request.bytes, expected_fingerprint.as_deref())
         .map_err(|error| error.to_string())?;
     let path = normalize_existing_path(&path)?;
-    authorize(&authorized_paths, path.clone())?;
-    let _ = remember_recent_document(&app, &path);
+    authorize(authorized_paths, path.clone())?;
+    let _ = remember_recent_document(app, &path);
 
     Ok(Some(SavedDocumentResponse {
         path: display_path(&path),
         disk_fingerprint,
     }))
+}
+
+fn validate_copy_destination(destination: &Path, protected: &Path) -> Result<(), String> {
+    let protected =
+        normalize_existing_path(protected).or_else(|_| normalize_destination_path(protected))?;
+    let destination = normalize_existing_path(destination)
+        .or_else(|_| normalize_destination_path(destination))?;
+    if destination == protected {
+        return Err("另存副本需要选择不同的文件名或位置，原文件未更改".to_owned());
+    }
+    Ok(())
+}
+
+fn authorized_document_path(
+    paths: &State<'_, AuthorizedPaths>,
+    path: &str,
+) -> Result<PathBuf, String> {
+    let issued = Path::new(path);
+    if !is_authorized(paths, issued)? {
+        return Err("拒绝访问未经文件选择器授权的文档".to_owned());
+    }
+    let resolved = normalize_existing_path(issued)?;
+    if resolved != issued {
+        return Err("文档路径已变化，请通过文件选择器重新打开".to_owned());
+    }
+    validate_workspace_document(&resolved)?;
+    Ok(resolved)
+}
+
+#[tauri::command]
+async fn read_authorized_document(
+    authorized_paths: State<'_, AuthorizedPaths>,
+    path: String,
+) -> Result<OpenDocumentResponse, String> {
+    let path = authorized_document_path(&authorized_paths, &path)?;
+    let (bytes, disk_fingerprint) =
+        read_document_with_limit(&path, workspace_io::MAX_WORKSPACE_DOCUMENT_BYTES)
+            .map_err(|error| error.to_string())?;
+    Ok(OpenDocumentResponse {
+        path: display_path(&path),
+        bytes,
+        disk_fingerprint,
+    })
+}
+
+#[tauri::command]
+async fn reveal_document(
+    authorized_paths: State<'_, AuthorizedPaths>,
+    path: String,
+) -> Result<(), String> {
+    let path = authorized_document_path(&authorized_paths, &path)?;
+    tauri_plugin_opener::reveal_item_in_dir(path)
+        .map_err(|error| format!("显示文件位置失败：{error}"))
+}
+
+#[tauri::command]
+async fn save_application_session(
+    app: AppHandle,
+    authorized_paths: State<'_, AuthorizedPaths>,
+    authorized_roots: State<'_, AuthorizedRoots>,
+    session: Option<ApplicationSession>,
+) -> Result<(), String> {
+    let path = app_data_file(&app, STATE_DIRECTORY, "session.json")?;
+    let paths = authorized_paths
+        .0
+        .lock()
+        .map_err(|_| "文件授权状态不可用")?;
+    let roots = authorized_roots
+        .0
+        .lock()
+        .map_err(|_| "工作区授权状态不可用")?;
+    application_session::save_session(
+        &path,
+        session.as_ref(),
+        |path| paths.contains(path),
+        |root| roots.contains(root),
+    )
+}
+
+#[tauri::command]
+async fn restore_application_session(
+    app: AppHandle,
+    authorized_paths: State<'_, AuthorizedPaths>,
+    authorized_roots: State<'_, AuthorizedRoots>,
+    active_watcher: State<'_, ActiveWorkspaceWatcher>,
+) -> Result<RestoredApplicationSession, String> {
+    let path = app_data_file(&app, STATE_DIRECTORY, "session.json")?;
+    let session = application_session::load_session(&path)?;
+    let mut restored = RestoredApplicationSession {
+        workspace: None,
+        active_path: None,
+        editor_mode: "hybrid".to_owned(),
+        view_layout: "single".to_owned(),
+        documents: vec![],
+        warnings: vec![],
+    };
+    let Some(session) = session else {
+        return Ok(restored);
+    };
+    restored.editor_mode = session.editor_mode;
+    restored.view_layout = session.view_layout;
+    if let Some(root) = session.workspace_root {
+        let result = (|| {
+            let resolved = normalize_existing_path(Path::new(&root))?;
+            if resolved != Path::new(&root) {
+                return Err("上次文件夹路径已变化".to_owned());
+            }
+            let workspace = workspace_response(&resolved)?;
+            let watcher = create_workspace_watcher(app.clone(), &resolved)?;
+            authorized_roots
+                .0
+                .lock()
+                .map_err(|_| "工作区授权状态不可用")?
+                .insert(resolved);
+            *active_watcher
+                .0
+                .lock()
+                .map_err(|_| "工作区监听状态不可用")? = Some(watcher);
+            Ok::<_, String>(workspace)
+        })();
+        match result {
+            Ok(workspace) => restored.workspace = Some(workspace),
+            Err(error) => restored.warnings.push(format!("未恢复文件夹：{error}")),
+        }
+    }
+    let mut total_bytes = 0;
+    for item in session.documents {
+        let result = (|| {
+            let path = normalize_existing_path(Path::new(&item.path))?;
+            if path != Path::new(&item.path) {
+                return Err("路径已变化".to_owned());
+            }
+            validate_workspace_document(&path)?;
+            let (bytes, disk_fingerprint) = read_document_with_limit(
+                &path,
+                workspace_io::MAX_WORKSPACE_DOCUMENT_BYTES.min(64 * 1024 * 1024 - total_bytes),
+            )
+            .map_err(|error| error.to_string())?;
+            total_bytes += bytes.len() as u64;
+            authorize(&authorized_paths, path.clone())?;
+            Ok::<_, String>(OpenDocumentResponse {
+                path: display_path(&path),
+                bytes,
+                disk_fingerprint,
+            })
+        })();
+        match result {
+            Ok(document) => restored.documents.push(RestoredSessionDocument {
+                document,
+                position: item.position,
+            }),
+            Err(error) => restored.warnings.push(format!(
+                "未恢复“{}”：{error}",
+                Path::new(&item.path)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            )),
+        }
+    }
+    restored.active_path = session.active_path.filter(|path| {
+        restored
+            .documents
+            .iter()
+            .any(|item| item.document.path == *path)
+    });
+    Ok(restored)
 }
 
 fn export_html_to_path(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
@@ -1978,6 +2240,10 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            read_authorized_document,
+            reveal_document,
+            save_application_session,
+            restore_application_session,
             open_document,
             open_startup_documents,
             open_workspace,

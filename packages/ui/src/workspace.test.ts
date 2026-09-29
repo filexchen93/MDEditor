@@ -102,6 +102,33 @@ describe("workspace tabs", () => {
     expect(state.activeId).toBe("restored-two");
   });
 
+  it("reloads only the selected document while preserving tab identity and neighbors", () => {
+    let state = createWorkspaceState(savedSession("one", "C:\\notes\\one.md"));
+    state = workspaceReducer(state, {
+      type: "add",
+      session: savedSession("two", "C:\\notes\\two.md"),
+    });
+    state = workspaceReducer(state, {
+      type: "edit",
+      id: "one",
+      text: "pending",
+    });
+    const neighbor = state.tabs[1];
+    const replacement = {
+      ...savedSession("different", "C:\\notes\\one.md"),
+      readOnly: true,
+    };
+    const next = workspaceReducer(state, {
+      type: "reload",
+      id: "one",
+      session: replacement,
+    });
+    expect(next.tabs[0]!.session).toEqual({ ...replacement, id: "one" });
+    expect(next.tabs[1]).toBe(neighbor);
+    expect(next.activeId).toBe("two");
+    expect(isDirty(next.tabs[0]!.session)).toBe(false);
+  });
+
   it("relocates open paths without changing revisions or dirty state", () => {
     let state = createWorkspaceState(
       savedSession("note", "C:\\notes\\旧名称.md"),

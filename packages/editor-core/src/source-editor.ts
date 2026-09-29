@@ -131,6 +131,14 @@ export type SourceEditorSearchAction =
 
 export interface SourceEditor {
   readonly getText: () => string;
+  readonly getSelection: () => {
+    readonly anchor: number;
+    readonly head: number;
+  };
+  readonly restoreSelection: (selection: {
+    readonly anchor: number;
+    readonly head: number;
+  }) => void;
   readonly focus: () => void;
   readonly replaceText: (text: string) => void;
   readonly applyTextChange: (change: SourceEditorChange) => void;
@@ -1380,6 +1388,20 @@ export function createSourceEditor(options: SourceEditorOptions): SourceEditor {
 
   return {
     getText: () => view.state.sliceDoc(),
+    getSelection: () => ({
+      anchor: view.state.selection.main.anchor,
+      head: view.state.selection.main.head,
+    }),
+    restoreSelection: (selection) => {
+      const clamp = (position: number) =>
+        Math.max(0, Math.min(view.state.doc.length, position));
+      view.dispatch({
+        selection: {
+          anchor: clamp(selection.anchor),
+          head: clamp(selection.head),
+        },
+      });
+    },
     focus: () => view.focus(),
     replaceText: (text) => {
       view.dispatch({

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 import { readFile } from "node:fs/promises";
 import {
   createUntitledSession,
@@ -6,6 +7,7 @@ import {
   parseRecoverySnapshot,
   recordEdit,
   serializeRecoverySnapshot,
+  type ApplicationSession,
 } from "@mdeditor/document-session";
 
 const nativeMockStateKey = "mdeditor.e2e.native-mock.v1";
@@ -59,6 +61,19 @@ async function clickFileAction(page: Page, name: string) {
 }
 
 interface NativeMockState {
+  readonly applicationSession: ApplicationSession | null;
+  readonly diskDocuments: Readonly<
+    Record<
+      string,
+      {
+        readonly bytes: readonly number[];
+        readonly diskFingerprint: string;
+      } | null
+    >
+  >;
+  readonly revealedDocuments: readonly string[];
+  readonly lastProtectedPath: string | null;
+  readonly startupDelivered: boolean;
   readonly recovery: readonly number[] | null;
   readonly savedMarkdown: readonly number[] | null;
   readonly exportedHtml: readonly number[] | null;
@@ -74,6 +89,12 @@ interface NativeMockState {
 }
 
 interface NativeAdapterMockOptions {
+  readonly restoreSavedSession?: boolean;
+  readonly initialApplicationSession?: ApplicationSession;
+  readonly failSessionRestore?: boolean;
+  readonly externalMarkdown?: string;
+  readonly saveAsPath?: string;
+  readonly startupOnlyOnce?: boolean;
   readonly initialRecovery?: readonly number[];
   readonly startupMarkdown?: string;
   readonly rejectConfirmation?: boolean;
@@ -95,6 +116,14 @@ async function installNativeAdapterMock(
   await page.addInitScript(
     ({ stateKey, options }) => {
       interface MutableNativeMockState {
+        applicationSession: ApplicationSession | null;
+        diskDocuments: Record<
+          string,
+          { bytes: number[]; diskFingerprint: string } | null
+        >;
+        revealedDocuments: string[];
+        lastProtectedPath: string | null;
+        startupDelivered: boolean;
         recovery: number[] | null;
         savedMarkdown: number[] | null;
         exportedHtml: number[] | null;
@@ -110,6 +139,11 @@ async function installNativeAdapterMock(
       }
 
       const emptyState = (): MutableNativeMockState => ({
+        applicationSession: options.initialApplicationSession ?? null,
+        diskDocuments: {},
+        revealedDocuments: [],
+        lastProtectedPath: null,
+        startupDelivered: false,
         recovery: options.initialRecovery ? [...options.initialRecovery] : null,
         savedMarkdown: null,
         exportedHtml: null,
@@ -290,6 +324,82 @@ async function installNativeAdapterMock(
               case "plugin:app|identifier":
                 saveState(state);
                 return "io.github.filexchen93.mdeditor";
+              case "restore_application_session": {
+                if (options.failSessionRestore)
+                  throw new Error("会话记录版本不支持");
+                const session =
+                  options.initialApplicationSession ??
+                  (options.restoreSavedSession
+                    ? state.applicationSession
+                    : null);
+                const documents = (session?.documents ?? []).flatMap((item) => {
+                  const stored = state.diskDocuments[item.path];
+                  if (stored === null) return [];
+                  const fallback = item.path.includes("文档 仓库")
+                    ? "# 工作区文档\n\n来自嵌套目录。"
+                    : (options.startupMarkdown ?? "# 已保存文件");
+                  return [
+                    {
+                      document: {
+                        path: item.path,
+                        bytes: stored?.bytes ?? [
+                          ...new TextEncoder().encode(fallback),
+                        ],
+                        diskFingerprint:
+                          stored?.diskFingerprint ??
+                          (item.path.includes("文档 仓库")
+                            ? "mock-workspace-fingerprint"
+                            : "mock-startup"),
+                      },
+                      position: item.position,
+                    },
+                  ];
+                });
+                saveState(state);
+                return {
+                  workspace: session?.workspaceRoot ? openedWorkspace() : null,
+                  activePath: documents.some(
+                    ({ document }) => document.path === session?.activePath,
+                  )
+                    ? session!.activePath
+                    : null,
+                  editorMode: session?.editorMode ?? "hybrid",
+                  viewLayout: session?.viewLayout ?? "single",
+                  documents,
+                  warnings:
+                    documents.length < (session?.documents.length ?? 0)
+                      ? ["一个文件已移动或删除"]
+                      : [],
+                };
+              }
+              case "save_application_session":
+                state.applicationSession =
+                  (args.session as ApplicationSession | null) ?? null;
+                saveState(state);
+                return null;
+              case "read_authorized_document": {
+                const path = args.path as string;
+                const stored = state.diskDocuments[path];
+                saveState(state);
+                if (stored === null) throw new Error("原文件已删除");
+                const source =
+                  options.externalMarkdown ??
+                  options.startupMarkdown ??
+                  "# 磁盘内容";
+                return {
+                  path,
+                  bytes: stored?.bytes ?? [...new TextEncoder().encode(source)],
+                  diskFingerprint:
+                    stored?.diskFingerprint ??
+                    (options.externalMarkdown === undefined
+                      ? "mock-startup"
+                      : "mock-external"),
+                };
+              }
+              case "reveal_document":
+                state.revealedDocuments.push(args.path as string);
+                saveState(state);
+                return null;
               case "plugin:app|version":
                 saveState(state);
                 return "0.1.1";
@@ -310,6 +420,11 @@ async function installNativeAdapterMock(
                 saveState(state);
                 return state.recent;
               case "open_startup_documents":
+                if (options.startupOnlyOnce && state.startupDelivered) {
+                  saveState(state);
+                  return [];
+                }
+                state.startupDelivered = true;
                 saveState(state);
                 return options.startupMarkdown === undefined
                   ? []
@@ -958,11 +1073,23 @@ async function installNativeAdapterMock(
                 }
                 const request = args.request as {
                   readonly bytes: number[];
+                  readonly protectedPath?: string;
                 };
-                const path = "C:\\验收\\M4验收.md";
+                const path = options.saveAsPath ?? "C:\\验收\\M4验收.md";
+                state.lastProtectedPath = request.protectedPath ?? null;
+                if (path === request.protectedPath) {
+                  saveState(state);
+                  throw new Error(
+                    "另存副本需要选择不同的文件名或位置，原文件未更改",
+                  );
+                }
                 state.savedMarkdown = [...request.bytes];
                 state.lastSavedPath = path;
                 state.recent = [path];
+                state.diskDocuments[path] = {
+                  bytes: [...request.bytes],
+                  diskFingerprint: "mock-fingerprint-1",
+                };
                 saveState(state);
                 return { path, diskFingerprint: "mock-fingerprint-1" };
               }
@@ -975,10 +1102,29 @@ async function installNativeAdapterMock(
                 const request = args.request as {
                   readonly bytes: number[];
                   readonly path: string;
+                  readonly expectedFingerprint: string;
                 };
+                if (
+                  options.externalMarkdown !== undefined &&
+                  request.expectedFingerprint !==
+                    (state.diskDocuments[request.path]?.diskFingerprint ??
+                      "mock-external")
+                ) {
+                  saveState(state);
+                  throw Object.assign(
+                    new Error(
+                      "文件已被其他程序修改；为避免覆盖外部更改，本次保存已取消",
+                    ),
+                    { code: "external-change" },
+                  );
+                }
                 state.savedMarkdown = [...request.bytes];
                 state.lastSavedPath = request.path;
                 state.recent = [request.path];
+                state.diskDocuments[request.path] = {
+                  bytes: [...request.bytes],
+                  diskFingerprint: "mock-fingerprint-2",
+                };
                 saveState(state);
                 return {
                   path: request.path,
@@ -5067,6 +5213,587 @@ for (const preview of ["open", "truncated"] as const) {
     );
   });
 }
+
+test("document workflow tab menu targets the clicked file and supports keyboard and F2", async ({
+  page,
+  context,
+}, testInfo) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await installNativeAdapterMock(page, { startupMarkdown: "# 原文件" });
+  await page.goto("/");
+  const first = page.getByRole("tab", { name: "启动.md", exact: true });
+  await expect(first).toBeVisible();
+  await clickFileAction(page, "新建");
+  const second = page.getByRole("tab", { name: /未命名/ });
+  await first.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "文档操作" });
+  expect(
+    (await new AxeBuilder({ page }).include(".document-tab-menu").analyze())
+      .violations,
+  ).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath("document-tab-menu.png") });
+  await menu.getByRole("menuitem", { name: "复制文件路径" }).click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe("C:\\验收\\启动.md");
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await first.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "在文件夹中显示" }).click();
+  await expect
+    .poll(async () => (await readNativeMockState(page)).revealedDocuments)
+    .toEqual(["C:\\验收\\启动.md"]);
+  await first.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: /重命名/ }).click();
+  const dialog = page.getByRole("dialog", { name: "重命名文件" });
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await dialog.getByRole("textbox").press("Escape");
+  await first.focus();
+  await first.press("Shift+F10");
+  await expect(menu.getByRole("menuitem", { name: /重命名/ })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    menu.getByRole("menuitem", { name: "复制文件路径" }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(first).toBeFocused();
+  await first.press("F2");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("textbox").fill("F2 新名称.md");
+  await dialog.getByRole("textbox").press("Enter");
+  await expect(
+    page.getByRole("tab", { name: "F2 新名称.md", exact: true }),
+  ).toBeVisible();
+});
+
+test("document workflow untitled tab disables file actions and F2 does not create documents", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page);
+  await page.goto("/");
+  await clickFileAction(page, "新建");
+  const tab = page.getByRole("tab", { name: /未命名/ });
+  await tab.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "文档操作" });
+  for (const name of [/重命名/, "复制文件路径", "在文件夹中显示"])
+    await expect(menu.getByRole("menuitem", { name })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await tab.press("F2");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    page.getByRole("tablist", { name: "文档标签页" }).getByRole("tab"),
+  ).toHaveCount(1);
+});
+
+test("document workflow conflict comparison preserves edits and reloads the latest disk version", async ({
+  page,
+}, testInfo) => {
+  const original = "# 原稿\n\n正文";
+  await installNativeAdapterMock(page, {
+    startupMarkdown: original,
+    externalMarkdown: "# 外部\n\n<script>window.BAD = 1</script>",
+    confirmationResults: ["Cancel", "Ok"],
+  });
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await expect.poll(() => readEditorSource(editor)).toBe(original);
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText("追加");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "处理外部修改" });
+  await dialog.getByRole("button", { name: "查看差异" }).click();
+  await expect(dialog.getByRole("region", { name: "差异内容" })).toContainText(
+    "<script>window.BAD = 1</script>",
+  );
+  expect(
+    await page.evaluate(() => (window as unknown as { BAD?: number }).BAD),
+  ).toBeUndefined();
+  expect(
+    (await new AxeBuilder({ page }).include(".document-conflict").analyze())
+      .violations,
+  ).toEqual([]);
+  await page.screenshot({
+    path: testInfo.outputPath("document-conflict-paper.png"),
+  });
+  await dialog.getByRole("button", { name: "重新载入磁盘版本" }).click();
+  await expect(dialog).toBeVisible();
+  await expect.poll(() => readEditorSource(editor)).toBe(`${original}追加`);
+  const latest = "# 最新磁盘\n\n确认后读取的内容";
+  await page.evaluate(
+    ({ key, source }) => {
+      const state = JSON.parse(localStorage.getItem(key)!) as {
+        diskDocuments: Record<
+          string,
+          { bytes: number[]; diskFingerprint: string } | null
+        >;
+      };
+      state.diskDocuments["C:\\验收\\启动.md"] = {
+        bytes: [...new TextEncoder().encode(source)],
+        diskFingerprint: "latest-disk",
+      };
+      localStorage.setItem(key, JSON.stringify(state));
+    },
+    { key: nativeMockStateKey, source: latest },
+  );
+  await dialog.getByRole("button", { name: "重新载入磁盘版本" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => readEditorSource(editor)).toBe(latest);
+  await editor.press("ControlOrMeta+z");
+  await expect.poll(() => readEditorSource(editor)).toBe(latest);
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText("保存");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect
+    .poll(async () => (await readNativeMockState(page)).savedMarkdown)
+    .toEqual([...new TextEncoder().encode(`${latest}保存`)]);
+  await expect(page.getByRole("region", { name: "外部修改提示" })).toHaveCount(
+    0,
+  );
+});
+
+test("document workflow conflict copy preserves undo and protects the original file", async ({
+  page,
+}, testInfo) => {
+  await installNativeAdapterMock(page, {
+    startupMarkdown: "# 原稿",
+    externalMarkdown: "# 外部",
+    saveAsPath: "C:\\验收\\冲突副本.md",
+  });
+  await page.setViewportSize({ width: 480, height: 850 });
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "mdeditor.settings.v2",
+      JSON.stringify({ theme: "dark" }),
+    ),
+  );
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await expect.poll(() => readEditorSource(editor)).toBe("# 原稿");
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText("追加");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "处理外部修改" });
+  await dialog.getByRole("button", { name: "查看差异" }).click();
+  await page.screenshot({
+    path: testInfo.outputPath("document-conflict-dark-narrow.png"),
+  });
+  await dialog.getByRole("button", { name: "保留编辑并另存副本" }).click();
+  await expect(dialog).toHaveCount(0);
+  const state = await readNativeMockState(page);
+  expect(state.lastProtectedPath).toBe("C:\\验收\\启动.md");
+  expect(state.lastSavedPath).toBe("C:\\验收\\冲突副本.md");
+  expect(state.diskDocuments["C:\\验收\\启动.md"]).toBeUndefined();
+  await expect.poll(() => readEditorSource(editor)).toBe("# 原稿追加");
+  await editor.press("ControlOrMeta+z");
+  await expect.poll(() => readEditorSource(editor)).toBe("# 原稿");
+});
+
+for (const cancel of [true, false]) {
+  test(`document workflow conflict copy ${cancel ? "cancellation" : "same-path refusal"} retains edits`, async ({
+    page,
+  }) => {
+    await installNativeAdapterMock(page, {
+      startupMarkdown: "# 本地",
+      externalMarkdown: "# 外部",
+      cancelSaveAs: cancel,
+      saveAsPath: "C:\\验收\\启动.md",
+    });
+    await page.goto("/");
+    const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+    await expect.poll(() => readEditorSource(editor)).toBe("# 本地");
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText("追加");
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "处理外部修改" });
+    await dialog.getByRole("button", { name: "保留编辑并另存副本" }).click();
+    if (!cancel)
+      await expect(dialog.getByRole("alert")).toContainText("不同的文件名");
+    await expect(dialog).toBeVisible();
+    expect((await readNativeMockState(page)).savedMarkdown).toBeNull();
+    await dialog.getByRole("button", { name: "暂不处理" }).click();
+    await expect.poll(() => readEditorSource(editor)).toBe("# 本地追加");
+    await editor.press("ControlOrMeta+z");
+    await expect.poll(() => readEditorSource(editor)).toBe("# 本地");
+    await expect(
+      page.getByRole("region", { name: "外部修改提示" }),
+    ).toBeVisible();
+  });
+}
+
+test("document workflow deleted external file remains recoverable through save copy", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page, {
+    startupMarkdown: "# 本地",
+    externalMarkdown: "# 外部",
+  });
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await expect.poll(() => readEditorSource(editor)).toBe("# 本地");
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText("追加");
+  await page.evaluate((key) => {
+    const state = JSON.parse(localStorage.getItem(key)!) as {
+      diskDocuments: Record<
+        string,
+        { bytes: number[]; diskFingerprint: string } | null
+      >;
+    };
+    state.diskDocuments["C:\\验收\\启动.md"] = null;
+    localStorage.setItem(key, JSON.stringify(state));
+  }, nativeMockStateKey);
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "处理外部修改" });
+  await expect(dialog.getByRole("alert")).toContainText("已删除");
+  await expect(
+    dialog.getByRole("button", { name: "重新载入磁盘版本" }),
+  ).toBeDisabled();
+  await dialog.getByRole("button", { name: "保留编辑并另存副本" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(
+    (await readNativeMockState(page)).diskDocuments["C:\\验收\\启动.md"],
+  ).toBeNull();
+  await expect.poll(() => readEditorSource(editor)).toBe("# 本地追加");
+});
+
+test("document workflow restores saved tabs, folder, active document, layout and caret", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page, {
+    startupMarkdown: "# 启动正文",
+    startupOnlyOnce: true,
+    restoreSavedSession: true,
+  });
+  await page.goto("/");
+  await expect(
+    page.getByRole("tab", { name: "启动.md", exact: true }),
+  ).toBeVisible();
+  await clickFileAction(page, "打开文件夹");
+  await page
+    .locator(".workspace-files")
+    .getByRole("button", { name: "开始.md", exact: true })
+    .click();
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  const text = "# 工作区文档\n\n来自嵌套目录。";
+  await expect.poll(() => readEditorSource(editor)).toBe(text);
+  await editor.press("ControlOrMeta+End");
+  await editor.press("ArrowLeft");
+  await expect
+    .poll(
+      async () =>
+        (await readNativeMockState(page)).applicationSession?.documents.find(
+          ({ path }) => path.includes("开始.md"),
+        )?.position.head,
+    )
+    .toBe(text.length - 1);
+  await page.reload();
+  await expect(
+    page.getByRole("tab", { name: "开始.md", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(
+    page.getByRole("tab", { name: "启动.md", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".workspace-files")).toBeVisible();
+  await expect(
+    page.getByRole("radio", { name: "源码", exact: true }),
+  ).toBeChecked();
+  await expect.poll(() => readEditorSource(editor)).toBe(text);
+  await page.keyboard.insertText("X");
+  await expect
+    .poll(() => readEditorSource(editor))
+    .toBe(`${text.slice(0, -1)}X${text.slice(-1)}`);
+});
+
+test("document workflow restores independent source and split preview reading positions", async ({
+  page,
+}) => {
+  const source = Array.from(
+    { length: 100 },
+    (_, index) =>
+      `## 段落 ${index + 1}\n\n第 ${index + 1} 段正文。${"长篇中文内容。".repeat(8)}\n`,
+  ).join("\n");
+  await installNativeAdapterMock(page, {
+    startupMarkdown: source,
+    startupOnlyOnce: true,
+    restoreSavedSession: true,
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "启动.md", exact: true }).waitFor();
+  await page.getByRole("radio", { name: "双栏", exact: true }).click();
+  await page.getByRole("checkbox", { name: "同步滚动", exact: true }).uncheck();
+  const iframe = page.locator('iframe[title="Markdown 实时预览"]');
+  await expect(
+    page
+      .frameLocator('iframe[title="Markdown 实时预览"]')
+      .locator("[data-md-source-line]"),
+  ).toHaveCount(200);
+  const scroller = page.locator(
+    ".editor-document-host:not([hidden]) .cm-scroller",
+  );
+  await scroller.evaluate((element) => {
+    element.scrollTop = 2300;
+  });
+  await iframe.evaluate((element) => {
+    (
+      element as HTMLIFrameElement
+    ).contentDocument!.scrollingElement!.scrollTop = 1600;
+  });
+  await expect
+    .poll(async () => {
+      const record = (await readNativeMockState(page)).applicationSession;
+      const position = record?.documents[0]?.position;
+      return (
+        record?.viewLayout === "split" &&
+        (position?.scrollLine ?? 0) > 30 &&
+        (position?.previewLine ?? 0) > 10
+      );
+    })
+    .toBe(true);
+  await page.reload();
+  await expect(
+    page.getByRole("radio", { name: "双栏", exact: true }),
+  ).toBeChecked();
+  await expect
+    .poll(() => scroller.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(2000);
+  await expect
+    .poll(() =>
+      iframe.evaluate(
+        (element) =>
+          (element as HTMLIFrameElement).contentDocument?.scrollingElement
+            ?.scrollTop ?? 0,
+      ),
+    )
+    .toBeGreaterThan(1500);
+});
+
+test("document workflow session reload reads latest bytes and tolerates missing files", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page, {
+    startupMarkdown: "# 旧正文",
+    startupOnlyOnce: true,
+    restoreSavedSession: true,
+  });
+  await page.goto("/");
+  await expect
+    .poll(
+      async () =>
+        (await readNativeMockState(page)).applicationSession?.documents.length,
+    )
+    .toBe(1);
+  await page.evaluate((key) => {
+    const state = JSON.parse(localStorage.getItem(key)!) as {
+      diskDocuments: Record<
+        string,
+        { bytes: number[]; diskFingerprint: string } | null
+      >;
+    };
+    state.diskDocuments["C:\\验收\\启动.md"] = {
+      bytes: [...new TextEncoder().encode("# 最新磁盘正文")],
+      diskFingerprint: "latest",
+    };
+    localStorage.setItem(key, JSON.stringify(state));
+  }, nativeMockStateKey);
+  await page.reload();
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await expect.poll(() => readEditorSource(editor)).toBe("# 最新磁盘正文");
+  expect(
+    JSON.stringify((await readNativeMockState(page)).applicationSession),
+  ).not.toContain("最新磁盘正文");
+  await page.evaluate((key) => {
+    const state = JSON.parse(localStorage.getItem(key)!) as {
+      diskDocuments: Record<
+        string,
+        { bytes: number[]; diskFingerprint: string } | null
+      >;
+    };
+    state.diskDocuments["C:\\验收\\启动.md"] = null;
+    localStorage.setItem(key, JSON.stringify(state));
+  }, nativeMockStateKey);
+  await page.reload();
+  await expect(page.locator(".document-notice")).toContainText("已移动或删除");
+  await expect(
+    page.getByRole("tab", { name: "启动.md", exact: true }),
+  ).toHaveCount(0);
+  await clickFileAction(page, "新建");
+  await expect(page.getByRole("tab", { name: /未命名/ })).toBeVisible();
+});
+
+test("document workflow renamed session reopens the new path and closed tabs stay closed", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page, {
+    startupMarkdown: "# 正文",
+    startupOnlyOnce: true,
+    restoreSavedSession: true,
+  });
+  await page.goto("/");
+  await expect(
+    page.getByRole("tab", { name: "启动.md", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("F2");
+  const dialog = page.getByRole("dialog", { name: "重命名文件" });
+  await dialog.getByRole("textbox").fill("会话新名称.md");
+  await dialog.getByRole("textbox").press("Enter");
+  await expect
+    .poll(
+      async () =>
+        (await readNativeMockState(page)).applicationSession?.documents[0]
+          ?.path,
+    )
+    .toBe("C:\\验收\\会话新名称.md");
+  await page.reload();
+  await expect(
+    page.getByRole("tab", { name: "会话新名称.md", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("tab", { name: "启动.md", exact: true }),
+  ).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "关闭 会话新名称.md", exact: true })
+    .click();
+  await expect
+    .poll(
+      async () =>
+        (await readNativeMockState(page)).applicationSession?.documents.length,
+    )
+    .toBe(0);
+  await page.reload();
+  await expect(
+    page.getByRole("tab", { name: "会话新名称.md", exact: true }),
+  ).toHaveCount(0);
+});
+
+test("document workflow autosave conflict pauses without interrupting editing", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page, {
+    startupMarkdown: "# 原稿",
+    externalMarkdown: "# 外部",
+  });
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await expect.poll(() => readEditorSource(editor)).toBe("# 原稿");
+  await page.getByText("设置", { exact: true }).click();
+  await page.getByRole("tab", { name: "编辑" }).click();
+  await page.getByRole("checkbox", { name: "自动保存已有文件" }).check();
+  await page.getByRole("combobox", { name: "自动保存延迟" }).selectOption("2");
+  await page.getByText("设置", { exact: true }).click();
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText("追加");
+  const banner = page.getByRole("region", { name: "外部修改提示" });
+  await expect(banner).toBeVisible({ timeout: 7000 });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.keyboard.insertText("继续");
+  await page.waitForTimeout(2500);
+  expect(
+    (await readNativeMockState(page)).commands.filter(
+      (command) => command === "save_document",
+    ),
+  ).toHaveLength(1);
+  await expect.poll(() => readEditorSource(editor)).toBe("# 原稿追加继续");
+  await banner.getByRole("button", { name: "查看并处理" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "处理外部修改" }),
+  ).toBeVisible();
+});
+
+test("document workflow disabling session restore clears metadata and keeps recovery separate", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page, {
+    startupMarkdown: "# 原稿",
+    startupOnlyOnce: true,
+    restoreSavedSession: true,
+  });
+  await page.goto("/");
+  await expect
+    .poll(
+      async () =>
+        (await readNativeMockState(page)).applicationSession?.documents.length,
+    )
+    .toBe(1);
+  await page.getByText("设置", { exact: true }).click();
+  await page.getByRole("tab", { name: "编辑" }).click();
+  await page.getByRole("checkbox", { name: "启动时恢复上次会话" }).uncheck();
+  await expect
+    .poll(async () => (await readNativeMockState(page)).applicationSession)
+    .toBeNull();
+  await page.reload();
+  await expect(
+    page.getByRole("tab", { name: "启动.md", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("textbox", { name: "Markdown 源码编辑器" }),
+  ).toBeVisible();
+});
+
+test("document workflow corrupt session permits editing and explicit clearing", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page, { failSessionRestore: true });
+  await page.goto("/");
+  await expect(page.locator(".document-notice")).toContainText(
+    "恢复上次会话失败",
+  );
+  await clickFileAction(page, "新建");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await page.keyboard.insertText("可继续写作");
+  await expect.poll(() => readEditorSource(editor)).toBe("可继续写作");
+  await page.getByText("设置", { exact: true }).click();
+  await page.getByRole("tab", { name: "编辑" }).click();
+  await page.getByRole("checkbox", { name: "启动时恢复上次会话" }).uncheck();
+  await expect
+    .poll(async () =>
+      (await readNativeMockState(page)).commands.includes(
+        "save_application_session",
+      ),
+    )
+    .toBe(true);
+});
+
+test("document workflow recovery drafts remain separate from resumed disk documents", async ({
+  page,
+}) => {
+  const path = "C:\\验收\\恢复原文件.md";
+  const recovered = recordEdit(
+    { ...createUntitledSession(path), path, diskFingerprint: "old" },
+    "# 未保存恢复正文",
+  );
+  const recovery = createWorkspaceRecoverySnapshot(
+    [{ text: "# 未保存恢复正文", session: recovered }],
+    path,
+  );
+  await installNativeAdapterMock(page, {
+    initialRecovery: [...serializeRecoverySnapshot(recovery)],
+    initialApplicationSession: {
+      version: 1,
+      workspaceRoot: null,
+      activePath: path,
+      editorMode: "source",
+      viewLayout: "single",
+      documents: [
+        {
+          path,
+          position: { anchor: 0, head: 0, scrollLine: 1, scrollFraction: 0 },
+        },
+      ],
+    },
+  });
+  await page.goto("/");
+  await expect(
+    page.getByRole("tab", { name: "恢复原文件.md", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("tab", { name: /未命名/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await expect.poll(() => readEditorSource(editor)).toBe("# 未保存恢复正文");
+  await page.getByRole("tab", { name: "恢复原文件.md", exact: true }).click();
+  await expect.poll(() => readEditorSource(editor)).toBe("# 已保存文件");
+});
 
 for (const mode of ["混合", "双栏"] as const) {
   test(`code copy preserves content and source in ${mode} preview`, async ({

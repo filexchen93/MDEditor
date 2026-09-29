@@ -4,6 +4,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 import type { AppShellProps } from "@mdeditor/ui";
 import {
+  DocumentConflictError,
+  type RestoredApplicationSession,
   parseRecoverySnapshot,
   serializeRecoverySnapshot,
   type WorkspaceImageInspection,
@@ -89,6 +91,36 @@ function toExternalDocumentEvent(response: ExternalDocumentResponse) {
 
 export function createDesktopDocumentAdapter(): DocumentAdapter {
   return {
+    async readAuthorizedDocument(path) {
+      return toOpenedDocument(
+        await invoke<OpenDocumentResponse>("read_authorized_document", {
+          path,
+        }),
+      );
+    },
+    async revealDocument(path) {
+      await invoke("reveal_document", { path });
+    },
+    async restoreApplicationSession() {
+      const response = await invoke<
+        Omit<RestoredApplicationSession, "documents"> & {
+          documents: {
+            document: OpenDocumentResponse;
+            position: RestoredApplicationSession["documents"][number]["position"];
+          }[];
+        }
+      >("restore_application_session");
+      return {
+        ...response,
+        documents: response.documents.map(({ document, position }) => ({
+          document: toOpenedDocument(document),
+          position,
+        })),
+      };
+    },
+    async saveApplicationSession(session) {
+      await invoke("save_application_session", { session });
+    },
     async openDocument(): Promise<OpenedDocumentFile> {
       const response = await invoke<OpenDocumentResponse | null>(
         "open_document",
@@ -414,9 +446,27 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
         ...request,
         bytes: Array.from(request.bytes),
       };
-      return toSavedDocument(
-        await invoke<SavedDocumentFile>("save_document", { request: payload }),
-      );
+      try {
+        return toSavedDocument(
+          await invoke<SavedDocumentFile>("save_document", {
+            request: payload,
+          }),
+        );
+      } catch (error) {
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          "message" in error
+        ) {
+          if (error.code === "external-change")
+            throw new DocumentConflictError(String(error.message), {
+              cause: error,
+            });
+          throw new Error(String(error.message), { cause: error });
+        }
+        throw error;
+      }
     },
 
     async renameDocument(request) {

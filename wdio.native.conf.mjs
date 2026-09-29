@@ -62,6 +62,12 @@ export const config = {
           MDEDITOR_NATIVE_TEST_DATA: path.join(runDirectory, "app-data"),
           MDEDITOR_NATIVE_WORKSPACE_ROOT: nativeWorkspaceRoot(runDirectory),
           MDEDITOR_NATIVE_IMAGE_PATH: nativeImagePath(runDirectory),
+          MDEDITOR_NATIVE_SAVE_COPY_PATH: path.join(
+            runDirectory,
+            "files",
+            "中文 路径",
+            "冲突副本.md",
+          ),
           WEBVIEW2_USER_DATA_FOLDER: path.join(runDirectory, "webview"),
         },
       },

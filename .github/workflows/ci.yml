@@ -110,10 +110,10 @@ jobs:
       - run: pnpm build:native-test
       - name: Run native flow on Linux
         if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum sh -c 'pnpm test:native && pnpm test:native:restart'
+        run: xvfb-run --auto-servernum sh -c 'pnpm test:native && pnpm test:native:restart && pnpm test:native:session'
       - name: Run native flow on Windows and macOS
         if: runner.os != 'Linux'
-        run: pnpm test:native && pnpm test:native:restart
+        run: pnpm test:native && pnpm test:native:restart && pnpm test:native:session
       - name: Validate the Windows manual-acceptance harness
         if: runner.os == 'Windows'
         run: pnpm test:native:manual:prepare
@@ -129,6 +129,9 @@ jobs:
             test-results/native/**/app-data/recovery/active.json
             test-results/native-restart/**/*.log
             test-results/native-restart/**/app-data/recovery/active.json
+            test-results/native-session/**/*.log
+            test-results/native-session/**/*.png
+            test-results/native-session/**/app-data/state/session.json
             test-results/native-manual/**/MANUAL_RESULT.md
             test-results/native-manual/**/artifact-summary.json
           if-no-files-found: ignore

@@ -13,10 +13,11 @@ function confirmInDesktop(message: string): Promise<boolean> {
   return confirm(message, { title: "MDEditor", kind: "warning" });
 }
 
-function confirmRecoveryInNativeTest(message: string): Promise<boolean> {
+function confirmInNativeTest(message: string): Promise<boolean> {
   if (
-    message.includes("自动保存的") &&
-    message.endsWith("恢复工作区。是否恢复？")
+    (message.includes("自动保存的") &&
+      message.endsWith("恢复工作区。是否恢复？")) ||
+    (message.startsWith("重新载入“") && message.endsWith("确定继续吗？"))
   ) {
     return Promise.resolve(true);
   }
@@ -28,7 +29,7 @@ async function resolveDesktopConfirmation() {
   try {
     const identifier = await getIdentifier();
     if (identifier === "io.github.filexchen93.mdeditor.native-test") {
-      return confirmRecoveryInNativeTest;
+      return confirmInNativeTest;
     }
   } catch {
     // A metadata lookup failure must not prevent the editor from opening.

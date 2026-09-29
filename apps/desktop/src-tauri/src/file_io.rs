@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::UNIX_EPOCH,
@@ -68,11 +68,25 @@ fn fingerprint(metadata: &fs::Metadata, bytes: &[u8]) -> io::Result<String> {
 }
 
 pub fn read_document(path: &Path) -> io::Result<(Vec<u8>, String)> {
+    read_document_with_limit(path, u64::MAX - 1)
+}
+
+pub(crate) fn read_document_with_limit(path: &Path, limit: u64) -> io::Result<(Vec<u8>, String)> {
     let metadata_before = fs::metadata(path)?;
-    let bytes = fs::read(path)?;
+    if metadata_before.len() > limit {
+        return Err(io::Error::other("文档超过读取大小上限"));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::other("文档超过读取大小上限"));
+    }
     let metadata_after = fs::metadata(path)?;
 
-    if metadata_before.len() != metadata_after.len()
+    if bytes.len() as u64 != metadata_after.len()
+        || metadata_before.len() != metadata_after.len()
         || modified_nanos(&metadata_before)? != modified_nanos(&metadata_after)?
     {
         return Err(io::Error::other("文件在读取过程中发生变化，请重试"));
@@ -349,7 +363,7 @@ where
 mod tests {
     use super::{
         atomic_save, atomic_save_with_hook, move_file_exclusive, prepare_document_rename,
-        read_document, SaveError, SaveStage,
+        read_document, read_document_with_limit, SaveError, SaveStage,
     };
     use std::{fs, io, path::PathBuf, time::SystemTime};
 
@@ -359,6 +373,21 @@ mod tests {
             .expect("clock should be after epoch")
             .as_nanos();
         std::env::temp_dir().join(format!("mdeditor-{name}-{}-{unique}", std::process::id()))
+    }
+
+    #[test]
+    fn bounded_reads_reject_oversized_documents_without_changing_bytes() {
+        let directory = test_directory("bounded-read");
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("document.md");
+        fs::write(&target, b"12345").unwrap();
+        assert!(read_document_with_limit(&target, 4).is_err());
+        assert_eq!(
+            read_document_with_limit(&target, 5).unwrap(),
+            read_document(&target).unwrap()
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"12345");
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

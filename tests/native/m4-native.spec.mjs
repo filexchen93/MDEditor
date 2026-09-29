@@ -566,6 +566,11 @@ describe("Native Tauri workflows", () => {
     );
     assert.deepEqual(await readFile(file), externalBytes);
     await waitForSource(editor, unsavedSource);
+    await $("dialog.document-conflict").waitForDisplayed();
+    await exactButton("查看差异").then((button) => button.click());
+    await expectNativeAccessible("external conflict comparison");
+    assert.match(await $(".document-diff").getText(), /必须保留此版本/u);
+    await exactButton("暂不处理").then((button) => button.click());
   });
 
   it("previews and imports local images in a single opened document", async () => {
@@ -891,5 +896,41 @@ describe("Native Tauri workflows", () => {
     }, unauthorized);
     assert.match(rejected, /未经文件选择器授权/u);
     assert.equal(await readFile(unauthorized, "utf8"), "unopened document");
+  });
+
+  it("reloads fresh external bytes and saves a protected copy through the native bridge", async () => {
+    let editor = await $(
+      '.editor-document-host:not([hidden]) [role="textbox"]',
+    );
+    const originalPath = await $(".document-state").getAttribute("title");
+    await replaceEditorSource(editor, "# 本地未保存");
+    await writeFile(originalPath, "# 比较时的磁盘版本");
+    await exactButton("保存").then((button) => button.click());
+    await $("dialog.document-conflict").waitForDisplayed();
+    await exactButton("查看差异").then((button) => button.click());
+    await browser.waitUntil(async () =>
+      (await $(".document-diff").getText()).includes("比较时的磁盘版本"),
+    );
+    await writeFile(originalPath, "# 确认时的最新版本");
+    await exactButton("重新载入磁盘版本").then((button) => button.click());
+    await $("dialog.document-conflict").waitForDisplayed({ reverse: true });
+    editor = await $('.editor-document-host:not([hidden]) [role="textbox"]');
+    await waitForSource(editor, "# 确认时的最新版本");
+    await replaceEditorSource(editor, "# 副本保留编辑");
+    await writeFile(originalPath, "# 原文件必须保留");
+    await exactButton("保存").then((button) => button.click());
+    await $("dialog.document-conflict").waitForDisplayed();
+    await exactButton("保留编辑并另存副本").then((button) => button.click());
+    await $("dialog.document-conflict").waitForDisplayed({ reverse: true });
+    const copy = path.join(
+      process.env.MDEDITOR_NATIVE_RUN_DIR,
+      "files",
+      "中文 路径",
+      "冲突副本.md",
+    );
+    assert.equal(await readFile(copy, "utf8"), "# 副本保留编辑");
+    assert.equal(await readFile(originalPath, "utf8"), "# 原文件必须保留");
+    await dispatchEditorShortcut(editor, "z");
+    await waitForSource(editor, "# 确认时的最新版本");
   });
 });

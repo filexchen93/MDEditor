@@ -70,6 +70,7 @@ export interface AppSettings {
   readonly customWords: Readonly<Record<SpellcheckLanguage, readonly string[]>>;
   readonly synchronizedScrolling: boolean;
   readonly autoSaveEnabled: boolean;
+  readonly restoreSessionEnabled: boolean;
   readonly autoSaveDelaySeconds: AutoSaveDelaySeconds;
   readonly printLayout: PrintLayoutSettings;
   readonly imageExportScale: ImageExportScale;
@@ -90,6 +91,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customWords: { "en-US": [], "en-GB": [] },
   synchronizedScrolling: true,
   autoSaveEnabled: false,
+  restoreSessionEnabled: true,
   autoSaveDelaySeconds: 5,
   printLayout: {
     pageSize: "A4",
@@ -193,6 +195,10 @@ export function parseAppSettings(serialized: string | null): AppSettings {
         typeof value.autoSaveEnabled === "boolean"
           ? value.autoSaveEnabled
           : DEFAULT_SETTINGS.autoSaveEnabled,
+      restoreSessionEnabled:
+        typeof value.restoreSessionEnabled === "boolean"
+          ? value.restoreSessionEnabled
+          : DEFAULT_SETTINGS.restoreSessionEnabled,
       autoSaveDelaySeconds: ([2, 5, 10, 30] as const).includes(
         value.autoSaveDelaySeconds as AutoSaveDelaySeconds,
       )

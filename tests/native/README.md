@@ -9,12 +9,13 @@ prerequisites described in the main README:
 pnpm build:native-test
 pnpm test:native
 pnpm test:native:restart
+pnpm test:native:session
 pnpm test:native:manual
 pnpm test:native:manual:prepare
 pnpm test:native:manual:verify
 ```
 
-The first three commands are automated. On Windows, the final command builds a
+The first four commands are automated. On Windows, the manual command builds a
 separately identified application without WebDriver, isolates its recovery and
 WebView data, seeds a Chinese/space-path BOM+CRLF fixture, launches the app with
 production native-dialog behavior and writes an artifact hash summary after the
@@ -61,17 +62,21 @@ Tauri invoke mock is installed. The native suite covers:
 The embedded driver synthesizes DOM input. The recent-file select explicitly
 dispatches `change` because the driver's option click does not emit it on
 WebView2. The separately identified `.native-test` application automatically
-accepts only the expected recovery-workspace confirmation text because the
+accepts only the expected recovery-workspace and discard-before-reload confirmation text because the
 official Tauri dialog is an OS-native modal that WebDriver cannot operate. Other
 confirmations and production builds continue to use the official asynchronous
 dialog API and the minimal `dialog:allow-message` capability. Therefore this
-suite certifies the result of accepting recovery, not the confirmation dialog UI
+suite certifies the result of accepting recovery/reload, not the confirmation dialog UI
 itself. It does not certify physical keyboard/OS IME candidate input.
 It intercepts `print()` to avoid a blocking system dialog, so it certifies the
 print entry point, not PDF output. Native open/save-as/export dialogs, OS IME
 composition and physical keyboard behavior remain manual acceptance items. The
 browser suite separately checks IME events and the save-as/export IPC contract.
 The native suite checks typewriter scroll geometry in the real WebView.
+
+The WebDriver-only save-copy destination is provided by `MDEDITOR_NATIVE_SAVE_COPY_PATH` inside each isolated run. Native conflict tests compare actual external bytes, reread after confirmation and verify the copy preserves the original and editor undo. Production save-as continues to use the OS picker.
+
+`test:native:session` uses two application processes with one isolated data directory. The first opens authorized files and a folder, renames the active file, and records a distant caret/reading position. Between processes the runner updates that file and removes another fixture, after checking both targets remain inside its run directory. The second verifies restoration, latest disk contents, missing-file handling and saving with fresh authorization. Dirty-draft restoration remains independently covered by `test:native:restart`.
 
 Recovery initialization uses explicit `checking`, `ready` and `unavailable`
 states. A failed read or confirmation leaves the existing native snapshot

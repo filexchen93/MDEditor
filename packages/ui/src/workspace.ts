@@ -16,6 +16,11 @@ export interface WorkspaceState {
 }
 
 export type WorkspaceAction =
+  | {
+      readonly type: "reload";
+      readonly id: string;
+      readonly session: DocumentSession;
+    }
   | { readonly type: "activate"; readonly id: string }
   | { readonly type: "add"; readonly session: DocumentSession }
   | { readonly type: "replace"; readonly session: DocumentSession }
@@ -74,6 +79,11 @@ export function workspaceReducer(
   action: WorkspaceAction,
 ): WorkspaceState {
   switch (action.type) {
+    case "reload":
+      return updateTab(state, action.id, (tab) => ({
+        ...tab,
+        session: { ...action.session, id: tab.id },
+      }));
     case "activate":
       return state.tabs.some(({ id }) => id === action.id)
         ? { ...state, activeId: action.id }

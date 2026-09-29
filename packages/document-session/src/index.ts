@@ -9,6 +9,7 @@ export {
   recordEdit,
   recordSave,
 } from "./session.js";
+export { DocumentConflictError } from "./types.js";
 export {
   createRecoverySnapshot,
   createWorkspaceRecoverySnapshot,
@@ -16,6 +17,10 @@ export {
   serializeRecoverySnapshot,
 } from "./recovery.js";
 export type {
+  ApplicationDocumentPosition,
+  ApplicationSessionDocument,
+  ApplicationSession,
+  RestoredApplicationSession,
   DecodeDocumentOptions,
   DecodedDocument,
   DocumentAdapter,

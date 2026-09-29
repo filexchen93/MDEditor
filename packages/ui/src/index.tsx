@@ -11,6 +11,9 @@ import {
 
 import {
   createUntitledSession,
+  DocumentConflictError,
+  type ApplicationDocumentPosition,
+  type ApplicationSession,
   createWorkspaceRecoverySnapshot,
   decodeDocument,
   encodeDocument,
@@ -69,6 +72,11 @@ import { ImageOperations } from "./image-operations.js";
 import { PersonalDictionary } from "./personal-dictionary.js";
 import { SplitPreview } from "./split-preview.js";
 import { RenameDocument } from "./rename-document.js";
+import {
+  DocumentTabMenu,
+  type DocumentTabAction,
+} from "./document-tab-menu.js";
+import { DocumentConflict } from "./document-conflict.js";
 import {
   installDocumentTheme,
   installTrustedDocumentCss,
@@ -412,6 +420,12 @@ export function AppShell({
   const pendingTexts = useRef(
     new Map<string, string>([[initialDocument.session.id, ""]]),
   );
+  const pendingPositions = useRef(
+    new Map<string, ApplicationDocumentPosition>(),
+  );
+  const applicationSessionWritable = useRef(false);
+  const applicationSessionOperations = useRef<Promise<void>>(Promise.resolve());
+  const lastApplicationSessionSignature = useRef<string | null>(null);
   const recoveryCheckStarted = useRef(false);
   const startupOpenStarted = useRef(false);
   const acceptExternalDocumentRef = useRef<
@@ -464,6 +478,10 @@ export function AppShell({
   const [trustedCssAcknowledged, setTrustedCssAcknowledged] = useState(false);
   const [editorMode, setEditorMode] = useState<EditorMode>("hybrid");
   const [viewLayout, setViewLayout] = useState<"single" | "split">("single");
+  const viewLayoutRef = useRef(viewLayout);
+  useEffect(() => {
+    viewLayoutRef.current = viewLayout;
+  }, [viewLayout]);
   const changeViewLayout = useCallback((next: "single" | "split") => {
     const sourceEditor = editor.current;
     const anchor = sourceEditor?.getScrollAnchor();
@@ -492,6 +510,25 @@ export function AppShell({
   const [renameDocumentError, setRenameDocumentError] = useState<string | null>(
     null,
   );
+  const [tabMenu, setTabMenu] = useState<{
+    documentId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [documentConflicts, setDocumentConflicts] = useState<
+    Record<string, { path: string; message: string }>
+  >({});
+  const [conflictTarget, setConflictTarget] = useState<{
+    documentId: string;
+    path: string;
+  } | null>(null);
+  const [conflictDisk, setConflictDisk] = useState<DecodedDocument | null>(
+    null,
+  );
+  const [conflictLoading, setConflictLoading] = useState(false);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  const conflictRequest = useRef(0);
+  const [editorGeneration, setEditorGeneration] = useState(0);
   const [imageOperations, setImageOperations] = useState<{
     documentId: string;
     target: MarkdownImageTarget;
@@ -649,6 +686,9 @@ export function AppShell({
     .filter(({ session: tabSession }) => isDirty(tabSession))
     .map(({ id, session: tabSession }) => `${id}:${tabSession.currentRevision}`)
     .join("|");
+  const applicationSessionTabSignature = JSON.stringify(
+    workspace.tabs.map(({ id, session: value }) => [id, value.path]),
+  );
 
   useEffect(() => {
     workspaceRef.current = workspace;
@@ -915,7 +955,23 @@ export function AppShell({
     } else {
       workspaceEditor.editor.focus();
     }
-  }, [activeDocumentId, recoveryReady]);
+    const position = pendingPositions.current.get(activeDocumentId);
+    if (position !== undefined) {
+      pendingPositions.current.delete(activeDocumentId);
+      if (reveal?.documentId === activeDocumentId) return;
+      const restoredEditor = workspaceEditor.editor;
+      restoredEditor.restoreSelection(position);
+      window.requestAnimationFrame(() =>
+        window.requestAnimationFrame(() => {
+          if (editors.current.get(activeDocumentId)?.editor === restoredEditor)
+            restoredEditor.scrollToAnchor({
+              line: position.scrollLine,
+              fraction: position.scrollFraction,
+            });
+        }),
+      );
+    }
+  }, [activeDocumentId, recoveryReady, editorGeneration]);
 
   useEffect(() => {
     editor.current?.setMode(editorMode);
@@ -1155,7 +1211,52 @@ export function AppShell({
     recoveryCheckStarted.current = true;
 
     void (async () => {
+      const resumed: DecodedDocument[] = [];
       try {
+        try {
+          if (settingsRef.current.restoreSessionEnabled) {
+            const previous = await documentAdapter.restoreApplicationSession();
+            setEditorMode(previous.editorMode);
+            setViewLayout(previous.viewLayout);
+            setFolderWorkspace(previous.workspace);
+            for (const item of previous.documents) {
+              const decoded = decodeDocument(item.document.bytes, {
+                id: item.document.path,
+                path: item.document.path,
+                diskFingerprint: item.document.diskFingerprint,
+              });
+              resumed.push(decoded);
+              pendingTexts.current.set(decoded.session.id, decoded.text);
+              pendingPositions.current.set(decoded.session.id, item.position);
+              if (
+                item.position.previewLine != null &&
+                item.position.previewFraction != null
+              )
+                previewPositions.set(decoded.session.id, {
+                  line: item.position.previewLine,
+                  fraction: item.position.previewFraction,
+                });
+            }
+            if (resumed.length > 0) {
+              dispatchWorkspace({
+                type: "replaceAll",
+                sessions: resumed.map((document) => document.session),
+                activeId: previous.activePath ?? resumed[0]!.session.id,
+              });
+              updateStandbyDocumentId(null);
+              pendingTexts.current.delete(initialDocument.session.id);
+            }
+            if (previous.warnings.length > 0)
+              setNotice(
+                `已恢复可用的会话内容；${previous.warnings.slice(0, 3).join("；")}`,
+              );
+          }
+          applicationSessionWritable.current = true;
+        } catch (error) {
+          setNotice(
+            `恢复上次会话失败：${getErrorMessage(error)}。当前仍可打开和编辑文件。`,
+          );
+        }
         const snapshot = await documentAdapter.loadRecoverySnapshot();
         if (snapshot === null) {
           recoveryWritable.current = true;
@@ -1203,7 +1304,7 @@ export function AppShell({
         }
         editors.current.clear();
         pendingTexts.current.clear();
-        for (const document of recovered) {
+        for (const document of [...resumed, ...recovered]) {
           pendingTexts.current.set(document.session.id, document.text);
         }
         const restoredActiveId =
@@ -1213,7 +1314,7 @@ export function AppShell({
         }
         dispatchWorkspace({
           type: "replaceAll",
-          sessions: recovered.map(
+          sessions: [...resumed, ...recovered].map(
             ({ session: recoveredSession }) => recoveredSession,
           ),
           activeId: restoredActiveId,
@@ -1229,7 +1330,107 @@ export function AppShell({
         setNotice(`读取恢复稿失败：${getErrorMessage(error)}`);
       }
     })();
-  }, [confirmAction, documentAdapter]);
+  }, [confirmAction, documentAdapter, previewPositions]);
+
+  useEffect(() => {
+    if (
+      !documentAdapter ||
+      recoveryStatus !== "ready" ||
+      (!applicationSessionWritable.current && settings.restoreSessionEnabled)
+    )
+      return;
+    const saveLatest = () => {
+      const current = workspaceRef.current;
+      let snapshot: ApplicationSession | null = null;
+      if (settingsRef.current.restoreSessionEnabled) {
+        const seen = new Set<string>();
+        const documents = current.tabs.flatMap(
+          ({ id, session: tabSession }) => {
+            if (
+              tabSession.path === null ||
+              tabSession.diskFingerprint === null ||
+              seen.has(tabSession.path)
+            )
+              return [];
+            seen.add(tabSession.path);
+            const sourceEditor = editors.current.get(id)?.editor;
+            const selection = sourceEditor?.getSelection();
+            const scroll = sourceEditor?.getScrollAnchor();
+            const position =
+              sourceEditor && selection && scroll
+                ? {
+                    ...selection,
+                    scrollLine: scroll.line,
+                    scrollFraction: scroll.fraction,
+                  }
+                : (pendingPositions.current.get(id) ?? {
+                    anchor: 0,
+                    head: 0,
+                    scrollLine: 1,
+                    scrollFraction: 0,
+                  });
+            const preview = previewPositions.get(id);
+            return [
+              {
+                path: tabSession.path,
+                position: {
+                  ...position,
+                  ...(preview
+                    ? {
+                        previewLine: preview.line,
+                        previewFraction: preview.fraction,
+                      }
+                    : {}),
+                },
+              },
+            ];
+          },
+        );
+        snapshot = {
+          version: 1,
+          workspaceRoot: folderWorkspaceRef.current?.root ?? null,
+          activePath:
+            current.tabs.find(({ id }) => id === current.activeId)?.session
+              .path ?? null,
+          editorMode: editorModeRef.current,
+          viewLayout: viewLayoutRef.current,
+          documents,
+        };
+        if (!documents.some(({ path }) => path === snapshot?.activePath))
+          snapshot = { ...snapshot, activePath: null };
+      }
+      const signature = JSON.stringify(snapshot);
+      if (signature === lastApplicationSessionSignature.current) return;
+      lastApplicationSessionSignature.current = signature;
+      applicationSessionOperations.current =
+        applicationSessionOperations.current
+          .catch(() => undefined)
+          .then(() => documentAdapter.saveApplicationSession(snapshot));
+      void applicationSessionOperations.current.catch((error: unknown) =>
+        setNotice(`记录上次会话失败：${getErrorMessage(error)}`),
+      );
+    };
+    const initialSave = window.setTimeout(saveLatest, 200);
+    const timer = window.setInterval(saveLatest, 1000);
+    window.addEventListener("pagehide", saveLatest);
+    window.addEventListener("blur", saveLatest);
+    return () => {
+      window.clearTimeout(initialSave);
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", saveLatest);
+      window.removeEventListener("blur", saveLatest);
+    };
+  }, [
+    documentAdapter,
+    recoveryStatus,
+    previewPositions,
+    applicationSessionTabSignature,
+    activeDocumentId,
+    folderWorkspaceRoot,
+    settings.restoreSessionEnabled,
+    editorMode,
+    viewLayout,
+  ]);
 
   useEffect(() => {
     if (!documentAdapter) return;
@@ -1383,6 +1584,17 @@ export function AppShell({
             savedAny = true;
           } catch (error) {
             autoSavePausedDocuments.current.add(current.id);
+            if (
+              error instanceof DocumentConflictError &&
+              current.session.path !== null
+            )
+              setDocumentConflicts((conflicts) => ({
+                ...conflicts,
+                [current.id]: {
+                  path: current.session.path!,
+                  message: error.message,
+                },
+              }));
             setNotice(
               `“${getDocumentName(current.session.path)}”自动保存失败，已暂停该标签的自动保存：${getErrorMessage(error)}。请手动保存或另存为解决。`,
             );
@@ -2772,6 +2984,8 @@ export function AppShell({
     if (editor.current === closingEditor?.editor) editor.current = null;
     editors.current.delete(id);
     pendingTexts.current.delete(id);
+    pendingPositions.current.delete(id);
+    clearDocumentConflict(id);
     lastRecoverySignature.current = null;
 
     if (currentWorkspace.tabs.length === 1) {
@@ -2886,21 +3100,211 @@ export function AppShell({
       });
   }
 
-  function openRenameDocument() {
+  function openRenameDocument(documentId = activeDocumentId) {
+    const tab = workspaceRef.current.tabs.find(({ id }) => id === documentId);
     if (
       !documentAdapter ||
       busy ||
       !recoveryReady ||
-      session.readOnly ||
-      session.path === null ||
-      session.diskFingerprint === null
+      tab === undefined ||
+      tab.session.readOnly ||
+      tab.session.path === null ||
+      tab.session.diskFingerprint === null
     )
       return;
     setRenameDocumentError(null);
+    setTabMenu(null);
+    dispatchWorkspace({ type: "activate", id: documentId });
     setRenameDocumentTarget({
-      documentId: activeDocumentId,
-      path: session.path,
+      documentId,
+      path: tab.session.path,
     });
+  }
+
+  const closeTabMenu = useCallback((restoreFocus = true) => {
+    setTabMenu((current) => {
+      if (current !== null && restoreFocus)
+        window.requestAnimationFrame(() => {
+          const index = workspaceRef.current.tabs.findIndex(
+            ({ id }) => id === current.documentId,
+          );
+          document.getElementById(`workspace-tab-${index}`)?.focus();
+        });
+      return null;
+    });
+  }, []);
+
+  async function runDocumentPathAction(
+    action: "copyPath" | "reveal",
+    documentId = activeDocumentId,
+  ) {
+    const tab = workspaceRef.current.tabs.find(({ id }) => id === documentId);
+    if (
+      !documentAdapter ||
+      busy ||
+      !recoveryReady ||
+      tab?.session.path == null ||
+      tab.session.diskFingerprint === null
+    )
+      return;
+    try {
+      if (action === "copyPath") {
+        const path = tab.session.path
+          .replace(/^\\\\\?\\UNC\\/iu, "\\\\")
+          .replace(/^\\\\\?\\/u, "");
+        await navigator.clipboard.writeText(path);
+        setNotice("已复制文件路径");
+      } else {
+        await documentAdapter.revealDocument(tab.session.path);
+        setNotice("已在文件夹中显示文件");
+      }
+    } catch (error) {
+      setNotice(
+        `${action === "copyPath" ? "复制路径" : "显示文件位置"}失败：${getErrorMessage(error)}`,
+      );
+    }
+  }
+
+  function handleTabMenuAction(action: DocumentTabAction) {
+    if (tabMenu === null) return;
+    const id = tabMenu.documentId;
+    if (action === "rename") openRenameDocument(id);
+    else {
+      closeTabMenu();
+      void runDocumentPathAction(action, id);
+    }
+  }
+
+  function clearDocumentConflict(id: string) {
+    setDocumentConflicts((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }
+
+  async function loadConflictDisk(target: {
+    documentId: string;
+    path: string;
+  }) {
+    if (!documentAdapter) return;
+    const request = ++conflictRequest.current;
+    setConflictLoading(true);
+    setConflictError(null);
+    setConflictDisk(null);
+    try {
+      const opened = await documentAdapter.readAuthorizedDocument(target.path);
+      const decoded = decodeDocument(opened.bytes, {
+        id: target.documentId,
+        path: opened.path,
+        diskFingerprint: opened.diskFingerprint,
+      });
+      if (request === conflictRequest.current) setConflictDisk(decoded);
+    } catch (error) {
+      if (request === conflictRequest.current)
+        setConflictError(
+          `读取磁盘版本失败：${getErrorMessage(error)}。当前编辑仍保留，可另存副本。`,
+        );
+    } finally {
+      if (request === conflictRequest.current) setConflictLoading(false);
+    }
+  }
+
+  function openDocumentConflict(documentId = activeDocumentId) {
+    const tab = workspaceRef.current.tabs.find(({ id }) => id === documentId);
+    if (
+      !documentAdapter ||
+      tab?.session.path == null ||
+      tab.session.diskFingerprint === null
+    )
+      return;
+    const target = { documentId, path: tab.session.path };
+    autoSavePausedDocuments.current.add(documentId);
+    setConflictTarget(target);
+    dispatchWorkspace({ type: "activate", id: documentId });
+    void loadConflictDisk(target);
+  }
+
+  function closeDocumentConflict() {
+    conflictRequest.current += 1;
+    setConflictTarget(null);
+    setConflictDisk(null);
+    setConflictError(null);
+    window.requestAnimationFrame(() => editor.current?.focus());
+  }
+
+  async function reloadConflictedDocument() {
+    const target = conflictTarget;
+    if (!documentAdapter || busy || target === null) return;
+    if (autoSaveInFlight.current) {
+      setConflictError("自动保存正在完成，请稍后重试。");
+      return;
+    }
+    const tab = workspaceRef.current.tabs.find(
+      ({ id }) => id === target.documentId,
+    );
+    if (tab?.session.path !== target.path) return;
+    setBusy(true);
+    setConflictError(null);
+    try {
+      if (
+        isDirty(tab.session) &&
+        !(await confirmAction(
+          `重新载入“${getDocumentName(target.path)}”将放弃当前未保存编辑并清空撤销记录。确定继续吗？`,
+        ))
+      )
+        return;
+      const current = workspaceRef.current.tabs.find(
+        ({ id }) => id === target.documentId,
+      );
+      if (
+        current?.session.path !== target.path ||
+        current.session.currentRevision !== tab.session.currentRevision
+      )
+        throw new Error("当前编辑已变化，请重新检查后处理");
+      // Read again after confirmation; the compared version may be stale.
+      const opened = await documentAdapter.readAuthorizedDocument(target.path);
+      const decoded = decodeDocument(opened.bytes, {
+        id: target.documentId,
+        path: opened.path,
+        diskFingerprint: opened.diskFingerprint,
+      });
+      const previous = editors.current.get(target.documentId);
+      const selection = previous?.editor.getSelection();
+      const scroll = previous?.editor.getScrollAnchor();
+      if (selection && scroll)
+        pendingPositions.current.set(target.documentId, {
+          ...selection,
+          scrollLine: scroll.line,
+          scrollFraction: scroll.fraction,
+        });
+      pendingTexts.current.set(target.documentId, decoded.text);
+      previous?.editor.destroy();
+      previous?.host.remove();
+      editors.current.delete(target.documentId);
+      editor.current = null;
+      dispatchWorkspace({
+        type: "reload",
+        id: target.documentId,
+        session: decoded.session,
+      });
+      setEditorGeneration((generation) => generation + 1);
+      autoSavePausedDocuments.current.delete(target.documentId);
+      clearDocumentConflict(target.documentId);
+      closeDocumentConflict();
+      setNotice(
+        decoded.session.readOnly
+          ? "已载入磁盘版本；文件编码或换行不支持安全回写，已切换为只读。"
+          : "已重新载入磁盘版本",
+      );
+    } catch (error) {
+      setConflictError(
+        `重新载入失败：${getErrorMessage(error)}。当前编辑仍保留。`,
+      );
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function renameCurrentDocument(newName: string) {
@@ -3020,12 +3424,16 @@ export function AppShell({
     }
   }
 
-  async function saveDocument(saveAs = false) {
+  async function saveDocument(
+    saveAs = false,
+    protectedPath?: string,
+  ): Promise<boolean> {
     const sourceEditor = editor.current;
-    if (!documentAdapter || !sourceEditor || busy || session.readOnly) return;
+    if (!documentAdapter || !sourceEditor || busy || session.readOnly)
+      return false;
     if (autoSaveInFlight.current) {
       setNotice("自动保存正在完成，请稍后再手动保存。");
-      return;
+      return false;
     }
 
     const documentId = activeDocumentId;
@@ -3050,9 +3458,16 @@ export function AppShell({
                 session.path === null
                   ? "未命名.md"
                   : getDocumentName(session.path),
+              ...((protectedPath ?? documentConflicts[documentId]?.path) ===
+              undefined
+                ? {}
+                : {
+                    protectedPath:
+                      protectedPath ?? documentConflicts[documentId]!.path,
+                  }),
             });
 
-      if (saved === null) return;
+      if (saved === null) return false;
       dispatchWorkspace({
         type: "save",
         id: documentId,
@@ -3061,6 +3476,7 @@ export function AppShell({
         revision: revisionBeingSaved,
       });
       autoSavePausedDocuments.current.delete(documentId);
+      clearDocumentConflict(documentId);
       let authorizationWarning: string | null = null;
       if (session.path !== null && session.path !== saved.path) {
         try {
@@ -3076,8 +3492,22 @@ export function AppShell({
           setNotice(`刷新最近文件失败：${getErrorMessage(error)}`);
         });
       setNotice(authorizationWarning ?? "已安全保存");
+      return true;
     } catch (error) {
       setNotice(`保存失败：${getErrorMessage(error)}`);
+      if (error instanceof DocumentConflictError && session.path !== null) {
+        autoSavePausedDocuments.current.add(documentId);
+        setDocumentConflicts((conflicts) => ({
+          ...conflicts,
+          [documentId]: { path: session.path!, message: error.message },
+        }));
+        openDocumentConflict(documentId);
+      }
+      if (protectedPath !== undefined)
+        setConflictError(
+          `另存副本失败：${getErrorMessage(error)}。当前编辑仍保留。`,
+        );
+      return false;
     } finally {
       setBusy(false);
     }
@@ -3274,6 +3704,25 @@ export function AppShell({
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       if (event.isComposing || event.repeat) return;
+      if (
+        event.key === "F2" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
+        if (
+          document.querySelector("dialog[open]") !== null ||
+          (event.target instanceof HTMLElement &&
+            ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName))
+        )
+          return;
+        event.preventDefault();
+        document
+          .querySelector<HTMLButtonElement>('[data-file-action="rename"]')
+          ?.click();
+        return;
+      }
       const action = matchShortcut(event, settings.shortcuts);
       if (action === null) return;
       event.preventDefault();
@@ -3361,12 +3810,45 @@ export function AppShell({
       id: "renameDocument",
       label: "文件：重命名",
       keywords: "rename file 文件名",
+      shortcut: "F2",
       disabled:
         nativeUnavailable ||
         session.readOnly ||
         session.path === null ||
         session.diskFingerprint === null,
-      run: openRenameDocument,
+      run: () => openRenameDocument(),
+    },
+    {
+      id: "copyDocumentPath",
+      label: "文件：复制文件路径",
+      keywords: "copy path 文件位置",
+      disabled:
+        nativeUnavailable ||
+        session.path === null ||
+        session.diskFingerprint === null,
+      run: () => {
+        void runDocumentPathAction("copyPath");
+      },
+    },
+    {
+      id: "revealDocument",
+      label: "文件：在文件夹中显示",
+      keywords: "reveal folder explorer 位置",
+      disabled:
+        nativeUnavailable ||
+        session.path === null ||
+        session.diskFingerprint === null,
+      run: () => {
+        void runDocumentPathAction("reveal");
+      },
+    },
+    {
+      id: "resolveDocumentConflict",
+      label: "文件：处理外部修改",
+      keywords: "conflict reload 磁盘 差异",
+      disabled:
+        nativeUnavailable || documentConflicts[activeDocumentId] === undefined,
+      run: () => openDocumentConflict(),
     },
     ...formattingActions.map((action): AppCommand => ({
       id: `format-${action.command}`,
@@ -3699,10 +4181,11 @@ export function AppShell({
                   session.path === null ||
                   session.diskFingerprint === null
                 }
+                data-file-action="rename"
                 title={
                   session.path === null
                     ? "请先保存文件，再重命名"
-                    : "修改当前文件名"
+                    : "修改当前文件名（F2）"
                 }
                 onClick={(event) => {
                   openRenameDocument();
@@ -3712,6 +4195,38 @@ export function AppShell({
                 }}
               >
                 重命名…
+              </button>
+              <button
+                type="button"
+                disabled={
+                  nativeUnavailable ||
+                  session.path === null ||
+                  session.diskFingerprint === null
+                }
+                onClick={(event) => {
+                  void runDocumentPathAction("copyPath");
+                  event.currentTarget
+                    .closest(".file-menu")
+                    ?.removeAttribute("open");
+                }}
+              >
+                复制文件路径
+              </button>
+              <button
+                type="button"
+                disabled={
+                  nativeUnavailable ||
+                  session.path === null ||
+                  session.diskFingerprint === null
+                }
+                onClick={(event) => {
+                  void runDocumentPathAction("reveal");
+                  event.currentTarget
+                    .closest(".file-menu")
+                    ?.removeAttribute("open");
+                }}
+              >
+                在文件夹中显示
               </button>
             </div>
           </details>
@@ -4014,6 +4529,22 @@ export function AppShell({
                   />
                   自动保存已有文件
                 </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.restoreSessionEnabled}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settings,
+                        restoreSessionEnabled: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  启动时恢复上次会话
+                </label>
+                <small className="settings-hint">
+                  恢复已保存文件、文件夹与阅读位置；未保存内容继续通过恢复稿确认恢复。关闭后清除会话路径记录。
+                </small>
                 <label>
                   自动保存延迟
                   <select
@@ -4436,7 +4967,30 @@ export function AppShell({
                     onClick={() =>
                       dispatchWorkspace({ type: "activate", id: tab.id })
                     }
-                    onKeyDown={(event) => handleTabKeyDown(event, index)}
+                    onContextMenu={(event) => {
+                      if (busy || !recoveryReady) return;
+                      event.preventDefault();
+                      setTabMenu({
+                        documentId: tab.id,
+                        x: event.clientX,
+                        y: event.clientY,
+                      });
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "ContextMenu" ||
+                        (event.key === "F10" && event.shiftKey)
+                      ) {
+                        event.preventDefault();
+                        const bounds =
+                          event.currentTarget.getBoundingClientRect();
+                        setTabMenu({
+                          documentId: tab.id,
+                          x: bounds.left,
+                          y: bounds.bottom,
+                        });
+                      } else handleTabKeyDown(event, index);
+                    }}
                   >
                     <span>{tabName}</span>
                     {dirty ? (
@@ -4476,6 +5030,49 @@ export function AppShell({
           </div>
         </div>
       </nav>
+      {tabMenu !== null ? (
+        <DocumentTabMenu
+          x={tabMenu.x}
+          y={tabMenu.y}
+          canRename={
+            !busy &&
+            !workspace.tabs.find(({ id }) => id === tabMenu.documentId)?.session
+              .readOnly &&
+            workspace.tabs.some(
+              ({ id, session: value }) =>
+                id === tabMenu.documentId &&
+                value.path !== null &&
+                value.diskFingerprint !== null,
+            )
+          }
+          canAccessPath={
+            !busy &&
+            workspace.tabs.some(
+              ({ id, session: value }) =>
+                id === tabMenu.documentId &&
+                value.path !== null &&
+                value.diskFingerprint !== null,
+            )
+          }
+          onAction={handleTabMenuAction}
+          onClose={closeTabMenu}
+        />
+      ) : null}
+      {documentConflicts[activeDocumentId] !== undefined ? (
+        <section className="document-conflict-banner" aria-label="外部修改提示">
+          <span>
+            “{getDocumentName(session.path)}
+            ”的磁盘内容已变化，当前编辑已保留，自动保存已暂停。
+          </span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => openDocumentConflict()}
+          >
+            查看并处理
+          </button>
+        </section>
+      ) : null}
       <section
         id="editor-workspace"
         className="workspace"
@@ -4791,6 +5388,34 @@ export function AppShell({
             setRenameDocumentTarget(null);
             window.requestAnimationFrame(() => editor.current?.focus());
           }}
+        />
+      ) : null}
+      {conflictTarget?.documentId === activeDocumentId ? (
+        <DocumentConflict
+          key={conflictTarget.documentId}
+          name={getDocumentName(conflictTarget.path)}
+          current={
+            editor.current?.getText() ??
+            pendingTexts.current.get(activeDocumentId) ??
+            ""
+          }
+          disk={conflictDisk?.text ?? null}
+          loading={conflictLoading}
+          busy={busy}
+          error={conflictError}
+          onRefresh={() => {
+            if (conflictTarget !== null) void loadConflictDisk(conflictTarget);
+          }}
+          onReload={() => {
+            void reloadConflictedDocument();
+          }}
+          onSaveCopy={() => {
+            if (conflictTarget !== null)
+              void saveDocument(true, conflictTarget.path).then((saved) => {
+                if (saved) closeDocumentConflict();
+              });
+          }}
+          onClose={closeDocumentConflict}
         />
       ) : null}
       {commandPaletteOpen ? (

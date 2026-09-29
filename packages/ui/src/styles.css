@@ -839,7 +839,8 @@ textarea {
 
 .command-palette,
 .image-operations,
-.rename-document {
+.rename-document,
+.document-conflict {
   width: min(560px, calc(100vw - 32px));
   max-height: calc(100vh - 40px);
   padding: 20px;
@@ -852,7 +853,8 @@ textarea {
 
 .command-palette::backdrop,
 .image-operations::backdrop,
-.rename-document::backdrop {
+.rename-document::backdrop,
+.document-conflict::backdrop {
   background: rgb(0 0 0 / 35%);
 }
 
@@ -939,6 +941,135 @@ textarea {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
+}
+.document-tab-menu {
+  position: fixed;
+  z-index: 100;
+  display: grid;
+  min-width: 200px;
+  padding: 6px;
+  border: 1px solid var(--border-control);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--app-fg);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 20%);
+}
+.document-tab-menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 8px 10px;
+  text-align: left;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.document-tab-menu button:hover:not(:disabled),
+.document-tab-menu button:focus-visible {
+  background: var(--surface-soft);
+}
+.document-tab-menu button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.document-tab-menu kbd {
+  font: inherit;
+  color: var(--text-muted);
+}
+.document-conflict {
+  width: min(850px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+}
+.document-conflict h2 {
+  margin-top: 0;
+  font-size: 18px;
+}
+.document-conflict button,
+.document-conflict-banner button {
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  color: var(--app-fg);
+  background: var(--surface-soft);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.document-conflict button:hover:not(:disabled),
+.document-conflict-banner button:hover:not(:disabled) {
+  border-color: var(--accent-strong);
+  color: var(--accent);
+}
+.document-conflict button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.document-conflict-tools,
+.document-conflict-actions,
+.document-conflict-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.document-conflict-banner {
+  padding: 8px 16px;
+  background: var(--surface-soft);
+  border-bottom: 1px solid var(--border-control);
+}
+.document-conflict-actions {
+  justify-content: flex-end;
+}
+.document-conflict-help,
+.document-diff > p {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.document-conflict-error {
+  color: var(--accent-strong);
+  overflow-wrap: anywhere;
+}
+.document-diff-lines {
+  max-height: 40vh;
+  overflow: auto;
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+}
+.document-diff-lines > div {
+  display: flex;
+  min-width: max-content;
+  padding: 2px 8px;
+}
+.document-diff-number {
+  width: 4em;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  text-align: right;
+  padding-right: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.document-diff-marker {
+  width: 1.5em;
+  flex-shrink: 0;
+}
+.document-diff-lines code {
+  white-space: pre;
+  font-family: var(--code-font-family, monospace);
+  font-size: 13px;
+}
+.document-diff-lines [data-kind="removed"] {
+  background: color-mix(in srgb, #d84e4e 15%, var(--surface));
+}
+.document-diff-lines [data-kind="added"] {
+  background: color-mix(in srgb, #25894b 15%, var(--surface));
+}
+.document-diff-lines [data-kind="omitted"] {
+  color: var(--text-muted);
+  font-style: italic;
 }
 .image-operation-actions {
   display: flex;

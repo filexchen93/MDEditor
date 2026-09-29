@@ -6,9 +6,9 @@ MDEditor is a local-first Markdown desktop editor. Your Markdown text is the doc
 
 ## What you can do
 
-- **Write and recover safely:** work in multiple tabs with independent undo histories; preserve UTF-8 BOM, line endings and final newlines; detect changes on disk; save atomically and recover unsaved work after a crash.
+- **Write and recover safely:** work in multiple tabs with independent undo histories; preserve UTF-8 BOM, line endings and final newlines; compare external changes, reload or save a protected copy; save atomically and recover unsaved work after a crash. Restart restores saved tabs, the folder, caret and reading positions from current disk contents.
 - **Edit Markdown directly:** use source, hybrid or split views, use the formatting toolbar, find and replace text, navigate the outline, edit GFM tables and task lists, and use focus or typewriter mode.
-- **Work with local files:** open individual documents or an explicitly authorized folder, search the workspace, follow local links and import images by file picker, paste or drag and drop.
+- **Work with local files:** open individual documents or an explicitly authorized folder, search the workspace, follow local links and import images by file picker, paste or drag and drop. Right-click a document tab to rename, copy its path or reveal it; F2 renames the active file.
 - **Preview and export:** render KaTeX, Mermaid and local images; export sanitized HTML and PNG; print or save as PDF; and optionally export DOCX through Pandoc. Offline US/UK English spellcheck is opt-in.
 
 The Markdown profile covers CommonMark, GFM tables, task lists, strikethrough and autolinks, plus footnotes, YAML front matter, `[toc]`, GitHub alerts, math and Mermaid. Markdown remains the only saved document state.
@@ -27,13 +27,14 @@ pnpm dev
 
 ## Development and checks
 
-| Command                   | Purpose                                          |
-| ------------------------- | ------------------------------------------------ |
-| `pnpm run check`          | Check formatting, build, lint and run unit tests |
-| `pnpm test:e2e`           | Build and run Playwright browser tests           |
-| `pnpm build:native-test`  | Build the isolated native test app               |
-| `pnpm test:native`        | Run native Tauri/WebView tests                   |
-| `pnpm test:native:manual` | Launch the Windows manual acceptance app         |
+| Command                    | Purpose                                          |
+| -------------------------- | ------------------------------------------------ |
+| `pnpm run check`           | Check formatting, build, lint and run unit tests |
+| `pnpm test:e2e`            | Build and run Playwright browser tests           |
+| `pnpm build:native-test`   | Build the isolated native test app               |
+| `pnpm test:native`         | Run native Tauri/WebView tests                   |
+| `pnpm test:native:session` | Check saved-session restoration across processes |
+| `pnpm test:native:manual`  | Launch the Windows manual acceptance app         |
 
 Native tests use isolated data directories. Automated composition tests do not establish system IME, physical-keyboard or native-dialog behavior. On 2026-09-28 the maintainer closed the first-release phase without completing the remaining manual acceptance checklist; it is retained for historical reference and optional targeted diagnosis. Automated checks remain required for relevant changes. See the [contribution guide](CONTRIBUTING.md).
 
