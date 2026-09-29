@@ -1,10 +1,12 @@
 import { css } from "@codemirror/lang-css";
+import { indentLess, insertTab } from "@codemirror/commands";
 import { html } from "@codemirror/lang-html";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import {
   ensureSyntaxTree,
   HighlightStyle,
+  indentUnit,
   LanguageDescription,
   syntaxTree,
   syntaxHighlighting,
@@ -625,9 +627,11 @@ function tableCellsOnLine(
   if (delimiters.length === 0) return [];
 
   const boundaries = [
-    ...(delimiters[0] === 0 ? [] : [-1]),
+    ...(text.slice(0, delimiters[0]).trim() === "" ? [] : [-1]),
     ...delimiters,
-    ...(delimiters.at(-1) === text.length - 1 ? [] : [text.length]),
+    ...(text.slice((delimiters.at(-1) ?? -1) + 1).trim() === ""
+      ? []
+      : [text.length]),
   ];
 
   const cells: TableCellRange[] = [];
@@ -710,10 +714,18 @@ export function getTableCellTarget(
 
 function moveTableCell(direction: 1 | -1) {
   return (view: EditorView): boolean => {
+    if (view.state.readOnly || view.state.selection.ranges.length !== 1)
+      return false;
     const selection = view.state.selection.main;
     if (!selection.empty) return false;
     const target = getTableCellTarget(view.state, selection.head, direction);
-    if (target === null) return false;
+    if (target === null) {
+      // Shift+Tab in the first cell must not dedent its Markdown container.
+      return (
+        direction < 0 &&
+        getTableCellTarget(view.state, selection.head, 1) !== null
+      );
+    }
     view.dispatch({
       ...(target.append === undefined ? {} : { changes: target.append }),
       selection: { anchor: target.anchor },
@@ -1131,6 +1143,7 @@ function createState(
         extensions: coreMarkdownExtensions,
       }),
       syntaxHighlighting(codeHighlightStyle),
+      indentUnit.of("\t"),
       preferencesExtension,
       EditorState.lineSeparator.of(options.lineSeparator ?? "\n"),
       EditorState.readOnly.of(readOnly),
@@ -1155,6 +1168,11 @@ function createState(
         },
         { key: "Tab", run: moveTableCell(1) },
         { key: "Shift-Tab", run: moveTableCell(-1) },
+        {
+          key: "Tab",
+          run: (view) => !view.state.readOnly && insertTab(view),
+        },
+        { key: "Shift-Tab", run: indentLess },
       ]),
       ...(options.onSearchRequest === undefined
         ? []
@@ -1173,6 +1191,8 @@ function createState(
           ]),
       EditorView.contentAttributes.of({
         "aria-label": "Markdown 源码编辑器",
+        "aria-description":
+          "Tab 插入制表符或缩进，Shift+Tab 减少缩进；表格内切换单元格。先按 Esc 再按 Tab 可移出编辑区。",
         ...(readOnly ? { tabindex: "0" } : {}),
       }),
       EditorView.domEventHandlers({

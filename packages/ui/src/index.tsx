@@ -3710,6 +3710,10 @@ export function AppShell({
                 aria-label="编辑设置"
                 hidden={settingsSection !== "writing"}
               >
+                <small>
+                  编辑区按 Tab 插入制表符或缩进，Shift+Tab
+                  减少缩进；表格内切换单元格。 先按 Esc 再按 Tab 可移出编辑区。
+                </small>
                 <label>
                   字号
                   <input

@@ -2854,6 +2854,61 @@ test("GFM task checkboxes change only their source marker", async ({
   await expect.poll(() => readEditorSource(editor)).toBe(source);
 });
 
+for (const layout of ["源码", "混合", "双栏"] as const) {
+  test(`Tab edits Markdown indentation without leaving the editor in ${layout} layout`, async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.getByRole("radio", { name: layout, exact: true }).click();
+    const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+    await editor.click();
+    await editor.press("ControlOrMeta+a");
+    await page.keyboard.insertText("甲乙丙");
+    await editor.press("ControlOrMeta+Home");
+    await editor.press("ArrowRight");
+    await editor.press("ArrowRight");
+    await editor.press("Tab");
+    await expect(editor).toBeFocused();
+    await expect(
+      page.getByRole("radio", { name: layout, exact: true }),
+    ).toHaveAttribute("aria-checked", "true");
+    await expect.poll(() => readEditorSource(editor)).toBe("甲乙\t丙");
+    await editor.press("ControlOrMeta+z");
+    await expect.poll(() => readEditorSource(editor)).toBe("甲乙丙");
+
+    await editor.press("ControlOrMeta+a");
+    await page.keyboard.insertText("中文第一行\nsecond line");
+    await editor.press("ControlOrMeta+a");
+    await editor.press("Tab");
+    await expect
+      .poll(() => readEditorSource(editor))
+      .toBe("\t中文第一行\n\tsecond line");
+    await editor.press("Shift+Tab");
+    await expect
+      .poll(() => readEditorSource(editor))
+      .toBe("中文第一行\nsecond line");
+    await expect(editor).toBeFocused();
+
+    const code = "```js\nconst name = '中文';\n```";
+    await editor.press("ControlOrMeta+a");
+    await page.keyboard.insertText(code);
+    await editor.press("ControlOrMeta+Home");
+    await editor.press("ArrowDown");
+    await editor.press("Home");
+    await editor.press("Tab");
+    await expect
+      .poll(() => readEditorSource(editor))
+      .toBe(code.replace("const", "\tconst"));
+    await editor.press("Shift+Tab");
+    await expect.poll(() => readEditorSource(editor)).toBe(code);
+    await expect(editor).toBeFocused();
+    await editor.press("Escape");
+    await editor.press("Tab");
+    await expect(editor).not.toBeFocused();
+    await expect.poll(() => readEditorSource(editor)).toBe(code);
+  });
+}
+
 test("table insertion and Tab navigation include empty cells and new rows", async ({
   page,
 }) => {
@@ -2872,6 +2927,9 @@ test("table insertion and Tab navigation include empty cells and new rows", asyn
   await page.keyboard.insertText("v1");
   await page.keyboard.press("Tab");
   await page.keyboard.insertText("v2");
+  await page.keyboard.press("Shift+Tab");
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await page.keyboard.insertText("v3");
   await page.keyboard.press("Tab");
@@ -2887,6 +2945,23 @@ test("table insertion and Tab navigation include empty cells and new rows", asyn
         "| v4 |  |  |",
       ].join("\n"),
     );
+
+  const indentedTable = ["  | A | B |", "  | --- | --- |", "  | C | D |"].join(
+    "\n",
+  );
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
+  await editor.press("ControlOrMeta+a");
+  await page.keyboard.insertText(indentedTable);
+  await editor.press("ControlOrMeta+Home");
+  for (let index = 0; index < 4; index += 1) await editor.press("ArrowRight");
+  await editor.press("Shift+Tab");
+  await expect(editor).toBeFocused();
+  await expect.poll(() => readEditorSource(editor)).toBe(indentedTable);
+  await editor.press("Tab");
+  await page.keyboard.insertText("Z");
+  await expect
+    .poll(() => readEditorSource(editor))
+    .toBe(indentedTable.replace("A | B", "A | ZB"));
 });
 
 test("table preview replaces inactive source and reopens it for editing", async ({

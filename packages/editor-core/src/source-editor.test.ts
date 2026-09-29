@@ -1,4 +1,6 @@
 import { ensureSyntaxTree } from "@codemirror/language";
+import { indentLess, insertTab, undo } from "@codemirror/commands";
+import { EditorSelection, type EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -8,6 +10,37 @@ import {
 } from "./source-editor.js";
 
 describe("source editor state", () => {
+  it("inserts literal tabs and indents selected CRLF lines reversibly", () => {
+    let state = createSourceEditorState({
+      text: "中文\r\nsecond\r\n",
+      lineSeparator: "\r\n",
+    });
+    const dispatch = (transaction: ReturnType<EditorState["update"]>) => {
+      state = transaction.state;
+    };
+    state = state.update({ selection: EditorSelection.cursor(2) }).state;
+    expect(insertTab({ state, dispatch })).toBe(true);
+    expect(state.sliceDoc()).toBe("中文\t\r\nsecond\r\n");
+    expect(undo({ state, dispatch })).toBe(true);
+    expect(state.sliceDoc()).toBe("中文\r\nsecond\r\n");
+    state = state.update({
+      selection: { anchor: 0, head: state.doc.line(3).from },
+    }).state;
+    expect(insertTab({ state, dispatch })).toBe(true);
+    expect(state.sliceDoc()).toBe("\t中文\r\n\tsecond\r\n");
+    expect(indentLess({ state, dispatch })).toBe(true);
+    expect(state.sliceDoc()).toBe("中文\r\nsecond\r\n");
+    state = createSourceEditorState({ text: "甲乙\n丙丁" });
+    state = state.update({
+      selection: EditorSelection.create([
+        EditorSelection.cursor(1),
+        EditorSelection.cursor(4),
+      ]),
+    }).state;
+    expect(insertTab({ state, dispatch })).toBe(true);
+    expect(state.sliceDoc()).toBe("甲\t乙\n丙\t丁");
+  });
+
   it("round-trips CRLF through CodeMirror when configured", () => {
     const text = "first\r\nsecond\r\n";
     const state = createSourceEditorState({ text, lineSeparator: "\r\n" });
@@ -92,6 +125,21 @@ describe("source editor state", () => {
     const target = getTableCellTarget(state, text.indexOf("🙂") + 1, 1);
 
     expect(target).toEqual({ anchor: text.indexOf("B") });
+  });
+
+  it("keeps indentation and trailing whitespace outside table cells and appends the correct column count", () => {
+    const text = ["  | A | B |", "  | --- | --- |", "  | C | D | "].join("\n");
+    const state = createSourceEditorState({ text });
+    expect(getTableCellTarget(state, text.indexOf("A"), -1)).toBeNull();
+    expect(getTableCellTarget(state, text.indexOf("A"), 1)).toEqual({
+      anchor: text.indexOf("B"),
+    });
+    expect(getTableCellTarget(state, text.indexOf("D"), -1)).toEqual({
+      anchor: text.indexOf("C"),
+    });
+    expect(
+      getTableCellTarget(state, text.indexOf("D"), 1)?.append?.insert,
+    ).toBe("\n|  |  |");
   });
 
   it("derives heading levels and edit positions without reading fenced code", () => {
