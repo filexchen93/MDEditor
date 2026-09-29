@@ -410,10 +410,22 @@ export function renderMarkdownToSafeHtml(
     gfm: true,
     pedantic: false,
   });
-  parser.use(createMarkdownMarkedExtension(source, profile));
   const prefix = previewSourceMap
     ? `md-preview-${browserWindow.crypto.randomUUID()}`
     : "";
+  const codeTexts: string[] = [];
+  parser.use(
+    createMarkdownMarkedExtension(
+      source,
+      profile,
+      previewSourceMap
+        ? (html, text) => {
+            const index = codeTexts.push(text) - 1;
+            return html.replace("<code", `<code id="${prefix}-code-${index}"`);
+          }
+        : undefined,
+    ),
+  );
   const ranges: { readonly from: number; readonly to: number }[] = [];
   if (previewSourceMap) {
     const normalized = source.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
@@ -465,6 +477,14 @@ export function renderMarkdownToSafeHtml(
   if (!previewSourceMap) return clean;
   const template = browserWindow.document.createElement("template");
   template.innerHTML = clean;
+  for (const [index, text] of codeTexts.entries()) {
+    const code = template.content.getElementById(
+      `user-content-${prefix}-code-${index}`,
+    );
+    if (code === null) continue;
+    code.removeAttribute("id");
+    code.dataset.mdCodeText = text;
+  }
   for (const [index, range] of ranges.entries()) {
     const element = template.content.getElementById(
       `user-content-${prefix}-${index}`,

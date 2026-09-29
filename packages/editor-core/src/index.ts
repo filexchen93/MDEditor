@@ -27,6 +27,7 @@ export {
   calculateTextStatistics,
 } from "./statistics.js";
 export { deriveOutlineView } from "./outline.js";
+export { installPreviewCodeCopy } from "./code-copy.js";
 export {
   createTableEditTransaction,
   parseGfmTable,

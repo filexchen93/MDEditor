@@ -1,4 +1,9 @@
-import type { MarkedExtension, Token, Tokens } from "marked";
+import {
+  Renderer,
+  type MarkedExtension,
+  type Token,
+  type Tokens,
+} from "marked";
 
 import { defaultMarkdownProfile, type MarkdownProfile } from "./profile.js";
 
@@ -437,6 +442,7 @@ function tocHtml(headings: readonly HeadingEntry[]): string {
 export function createMarkdownMarkedExtension(
   source: string,
   profile: MarkdownProfile = defaultMarkdownProfile,
+  decorateCode?: (html: string, text: string) => string,
 ): MarkedExtension {
   const extensions: NonNullable<MarkedExtension["extensions"]> = [];
   const headings = collectHeadings(source);
@@ -682,7 +688,14 @@ export function createMarkdownMarkedExtension(
         ) {
           return `<div class="md-math md-math-block"><code>${escapeHtml(token.text)}</code></div>`;
         }
-        return false;
+        return decorateCode === undefined
+          ? false
+          : decorateCode(new Renderer().code.call(this, token), token.text);
+      },
+      codespan(token: Tokens.Codespan) {
+        return decorateCode === undefined
+          ? false
+          : decorateCode(new Renderer().codespan.call(this, token), token.text);
       },
     },
     hooks: {

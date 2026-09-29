@@ -4767,6 +4767,209 @@ test("image operations edit and replace a single reference, reveal its file, and
   expect((await readNativeMockState(page)).savedMarkdown).toBeNull();
 });
 
+for (const mode of ["混合", "双栏"] as const) {
+  test(`code copy preserves content and source in ${mode} preview`, async ({
+    page,
+  }, testInfo) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: (text: string) => {
+            sessionStorage.setItem("copied-code", text);
+            return Promise.resolve();
+          },
+        },
+      });
+    });
+    await page.goto("/");
+    const source =
+      '# 复制代码\n\n正文 `` `<b>& 中文` ``。\n\n```js\n\tconst name = "中文";  \n\nconsole.log("<b>&");\n```\n\n    first line\n      second line\n\n| 名称 | 示例 |\n| --- | --- |\n| 命令 | `npm test` |\n\n结束';
+    const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+    await editor.fill(source);
+    await editor.press("ControlOrMeta+Home");
+    await page.getByRole("radio", { name: mode, exact: true }).click();
+    const surface =
+      mode === "双栏"
+        ? page.frameLocator('iframe[title="Markdown 实时预览"]')
+        : page;
+    const blocks = surface.getByRole("button", {
+      name: "复制代码块",
+      exact: true,
+    });
+    await expect(blocks).toHaveCount(2);
+    await blocks.first().click();
+    await expect
+      .poll(() => page.evaluate(() => sessionStorage.getItem("copied-code")))
+      .toBe('\tconst name = "中文";  \n\nconsole.log("<b>&");');
+    await expect(
+      surface.getByRole("button", { name: "复制代码块：已复制", exact: true }),
+    ).toHaveCount(1);
+    await blocks.last().click();
+    await expect
+      .poll(() => page.evaluate(() => sessionStorage.getItem("copied-code")))
+      .toBe("first line\n  second line");
+    const inline = surface.getByRole("button", {
+      name: "复制行内代码",
+      exact: true,
+    });
+    await expect(inline).toHaveCount(2);
+    await inline.first().focus();
+    await inline.first().press("Enter");
+    await expect
+      .poll(() => page.evaluate(() => sessionStorage.getItem("copied-code")))
+      .toBe("`<b>& 中文`");
+    await inline.last().click();
+    await expect
+      .poll(() => page.evaluate(() => sessionStorage.getItem("copied-code")))
+      .toBe("npm test");
+    await expect.poll(() => readEditorSource(editor)).toBe(source);
+    await page.screenshot({ path: testInfo.outputPath("code-copy.png") });
+    await editor.focus();
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText("!");
+    await editor.press("ControlOrMeta+z");
+    await expect.poll(() => readEditorSource(editor)).toBe(source);
+  });
+
+  test(`code copy reports failure and retries in ${mode} preview`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: (text: string) => {
+            if (sessionStorage.getItem("clipboard-ready") !== "yes")
+              return Promise.reject(new Error("denied"));
+            sessionStorage.setItem("copied-code", text);
+            return Promise.resolve();
+          },
+        },
+      });
+    });
+    await page.goto("/");
+    const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+    await editor.fill("# 示例\n\n`first`");
+    await editor.press("ControlOrMeta+Home");
+    await page.getByRole("radio", { name: mode, exact: true }).click();
+    const surface =
+      mode === "双栏"
+        ? page.frameLocator('iframe[title="Markdown 实时预览"]')
+        : page;
+    await surface
+      .getByRole("button", { name: "复制行内代码", exact: true })
+      .click();
+    const failed = surface.getByRole("button", {
+      name: "复制行内代码：复制失败，请重试",
+      exact: true,
+    });
+    await expect(failed).toBeVisible();
+    await page.evaluate(() => sessionStorage.setItem("clipboard-ready", "yes"));
+    await failed.click();
+    await expect
+      .poll(() => page.evaluate(() => sessionStorage.getItem("copied-code")))
+      .toBe("first");
+    await editor.fill("# 示例\n\n`新内容中`");
+    await editor.press("ControlOrMeta+Home");
+    if (mode === "双栏") await surface.locator("p code").waitFor();
+    if (mode === "双栏")
+      await expect(surface.locator("p code")).toHaveText("新内容中");
+    await surface
+      .getByRole("button", { name: "复制行内代码", exact: true })
+      .click();
+    await expect
+      .poll(() => page.evaluate(() => sessionStorage.getItem("copied-code")))
+      .toBe("新内容中");
+    await expect
+      .poll(() => readEditorSource(editor))
+      .toBe("# 示例\n\n`新内容中`");
+  });
+}
+
+test("code copy disposes pending feedback after equivalent widgets are reused", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    let finish: (() => void) | undefined;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      },
+    });
+    window.addEventListener("finish-code-copy", () => finish?.());
+  });
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await editor.fill("# 标题\n\n正文 `中文代码`");
+  await page.getByRole("radio", { name: "混合", exact: true }).click();
+  const copy = page.getByRole("button", { name: "复制行内代码", exact: true });
+  const original = await copy.elementHandle();
+  if (original === null) throw new Error("Copy button is missing");
+  // Selection updates replace decoration objects while retaining equivalent DOM.
+  await editor.focus();
+  await editor.press("ControlOrMeta+Home");
+  await expect
+    .poll(() => original.evaluate((button) => button.isConnected))
+    .toBe(true);
+  await copy.click();
+  await expect(copy).toBeDisabled();
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
+  await expect(copy).toHaveCount(0);
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event("finish-code-copy"));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
+  });
+  expect(await original.evaluate((button) => button.textContent)).toBe("⧉");
+  await expect
+    .poll(() => readEditorSource(editor))
+    .toBe("# 标题\n\n正文 `中文代码`");
+});
+
+test("preview code metadata stays trusted and copy controls stay out of exports", async ({
+  page,
+}) => {
+  await installNativeAdapterMock(page);
+  await page.goto("/");
+  const source =
+    '# 导出\n\n`<b>& 中文`\n\n```js\nhello\n```\n\n<code data-md-code-text="forged">safe</code>\n\n```math\nx^2\n```';
+  const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
+  await editor.fill(source);
+  await page.getByRole("radio", { name: "双栏", exact: true }).click();
+  const preview = page.frameLocator('iframe[title="Markdown 实时预览"]');
+  await expect(
+    preview.getByRole("button", { name: "复制代码块", exact: true }),
+  ).toHaveCount(1);
+  await expect(
+    preview.getByRole("button", { name: "复制行内代码", exact: true }),
+  ).toHaveCount(2);
+  await expect(preview.locator('[data-md-code-text="forged"]')).toHaveCount(0);
+  await expect(
+    preview.locator("code[data-md-code-text]").first(),
+  ).toHaveAttribute("data-md-code-text", "<b>& 中文");
+  await expect(
+    preview.locator("pre > code[data-md-code-text]"),
+  ).toHaveAttribute("data-md-code-text", "hello");
+  await page.locator("details.export-menu > summary").click();
+  await page
+    .getByRole("button", { name: "导出带样式 HTML", exact: true })
+    .click();
+  await expect
+    .poll(async () => (await readNativeMockState(page)).exportedHtml)
+    .not.toBeNull();
+  const html = new TextDecoder().decode(
+    new Uint8Array((await readNativeMockState(page)).exportedHtml!),
+  );
+  expect(html).not.toMatch(/md-code-copy|data-md-code-text|<button/iu);
+  await expect.poll(() => readEditorSource(editor)).toBe(source);
+});
+
 test("preview source map sanitizes hostile HTML and keeps exports free of mapping metadata", async ({
   page,
 }) => {

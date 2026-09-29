@@ -1,5 +1,9 @@
 import { useEffect, useRef } from "react";
-import type { SourceEditor, SourceScrollAnchor } from "@mdeditor/editor-core";
+import {
+  installPreviewCodeCopy,
+  type SourceEditor,
+  type SourceScrollAnchor,
+} from "@mdeditor/editor-core";
 import {
   previewAnchorForTop,
   previewTopForAnchor,
@@ -43,6 +47,7 @@ export function SplitPreview({
       )
         return;
       if (doc.querySelector("[data-md-source-line]") === null) return;
+      const disposeCodeCopy = installPreviewCodeCopy(doc);
       let expectedPreviewTop: number | null = null;
       let expectedEditorAnchor: SourceScrollAnchor | null = null;
       let driver: "editor" | "preview" = "editor";
@@ -140,6 +145,7 @@ export function SplitPreview({
       });
       if (doc.body !== null) resize.observe(doc.body);
       disposeDocument = () => {
+        disposeCodeCopy();
         cancelAnimationFrame(animation);
         resize.disconnect();
         doc.removeEventListener("scroll", fromPreview);

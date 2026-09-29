@@ -20,6 +20,11 @@ import {
   type MarkdownExtensionRange,
   type MarkdownProfile,
 } from "@mdeditor/markdown";
+import {
+  codeTextAtRange,
+  createCodeCopyButton,
+  installPreviewCodeCopy,
+} from "./code-copy.js";
 
 export type EditorMode = "source" | "hybrid";
 export type ComplexBlockKind = "katex" | "mermaid";
@@ -59,6 +64,7 @@ export type ProgressiveDecorationKind =
   | "code"
   | "code-block-line"
   | "code-info"
+  | "code-copy"
   | "syntax"
   | "image"
   | "complex-block"
@@ -76,6 +82,11 @@ export interface ProgressiveDecorationSpec {
     readonly markdown: string;
   };
   readonly checked?: boolean;
+  readonly codeCopy?: {
+    readonly from: number;
+    readonly to: number;
+    readonly block: boolean;
+  };
   readonly codeBlock?: {
     readonly first: boolean;
     readonly last: boolean;
@@ -356,6 +367,13 @@ export function collectProgressiveDecorations(
         to: line.from,
         codeBlock: { first: number === firstLine, last: number === lastLine },
       });
+      if (number === firstLine)
+        specs.push({
+          kind: "code-copy",
+          from: nodeFrom,
+          to: nodeFrom,
+          codeCopy: { from: nodeFrom, to: nodeTo, block: true },
+        });
     }
   };
 
@@ -523,6 +541,13 @@ export function collectProgressiveDecorations(
           break;
         case "InlineCode":
           addVisibleMark("code", node.from, node.to);
+          if (node.to >= from && node.to <= to)
+            specs.push({
+              kind: "code-copy",
+              from: node.to,
+              to: node.to,
+              codeCopy: { from: node.from, to: node.to, block: false },
+            });
           break;
         case "CodeInfo":
           addVisibleMark("code-info", node.from, node.to);
@@ -808,6 +833,13 @@ class ImagePreviewWidget extends WidgetType {
   }
 }
 
+// CodeMirror may reuse a DOM node with a new equivalent widget instance.
+const codeCopyDisposers = new WeakMap<HTMLElement, () => void>();
+function disposeCodeCopy(dom: HTMLElement): void {
+  codeCopyDisposers.get(dom)?.();
+  codeCopyDisposers.delete(dom);
+}
+
 class TablePreviewWidget extends WidgetType {
   constructor(
     private readonly from: number,
@@ -836,13 +868,23 @@ class TablePreviewWidget extends WidgetType {
     wrapper.dataset.mdSourceBlock = this.source;
     installSourceActivation(wrapper, view, this.from, this.to, "编辑表格源码");
     try {
-      wrapper.innerHTML = renderMarkdownToSafeHtml(this.source);
+      wrapper.innerHTML = renderMarkdownToSafeHtml(
+        this.source,
+        window,
+        defaultMarkdownProfile,
+        true,
+      );
+      codeCopyDisposers.set(wrapper, installPreviewCodeCopy(wrapper));
     } catch {
       const fallback = document.createElement("pre");
       fallback.textContent = this.source;
       wrapper.append(fallback);
     }
     return wrapper;
+  }
+
+  override destroy(dom: HTMLElement): void {
+    disposeCodeCopy(dom);
   }
 
   override ignoreEvent(): boolean {
@@ -954,7 +996,12 @@ class ExtensionPreviewWidget extends WidgetType {
           ? (this.extension.content ?? "")
           : this.extension.source;
     try {
-      const html = renderMarkdownToSafeHtml(renderSource, window, this.profile);
+      const html = renderMarkdownToSafeHtml(
+        renderSource,
+        window,
+        this.profile,
+        true,
+      );
       if (this.extension.kind === "toc") {
         const container = document.createElement("span");
         container.innerHTML = html;
@@ -963,11 +1010,16 @@ class ExtensionPreviewWidget extends WidgetType {
         else wrapper.textContent = "暂无标题";
       } else {
         wrapper.innerHTML = html;
+        codeCopyDisposers.set(wrapper, installPreviewCodeCopy(wrapper));
       }
     } catch {
       wrapper.textContent = renderSource;
     }
     return wrapper;
+  }
+
+  override destroy(dom: HTMLElement): void {
+    disposeCodeCopy(dom);
   }
 
   override ignoreEvent(): boolean {
@@ -1070,6 +1122,42 @@ class HtmlPreviewWidget extends WidgetType {
     return wrapper;
   }
 
+  override ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+class CodeCopyWidget extends WidgetType {
+  constructor(
+    private readonly from: number,
+    private readonly to: number,
+    private readonly block: boolean,
+  ) {
+    super();
+  }
+  override eq(other: CodeCopyWidget): boolean {
+    return (
+      this.from === other.from &&
+      this.to === other.to &&
+      this.block === other.block
+    );
+  }
+  override toDOM(view: EditorView): HTMLElement {
+    const wrapper = view.dom.ownerDocument.createElement("span");
+    wrapper.dataset.mdSourceInline = "";
+    wrapper.contentEditable = "false";
+    const { button, dispose } = createCodeCopyButton(
+      view.dom.ownerDocument,
+      () => codeTextAtRange(view.state, this.from, this.to),
+      this.block,
+    );
+    wrapper.append(button);
+    codeCopyDisposers.set(wrapper, dispose);
+    return wrapper;
+  }
+  override destroy(dom: HTMLElement): void {
+    disposeCodeCopy(dom);
+  }
   override ignoreEvent(): boolean {
     return true;
   }
@@ -1298,6 +1386,7 @@ function buildDecorations(
   resolveImageSource: ImageSourceResolver | undefined,
 ): DecorationSet {
   const ranges = [];
+  const copiedRanges = new Set<string>();
   const visibleSpecs = view.visibleRanges.flatMap(({ from, to }) =>
     collectProgressiveDecorations(view.state, from, to, profile),
   );
@@ -1342,6 +1431,23 @@ function buildDecorations(
           spec.to <= preview.to,
       )
     ) {
+      continue;
+    }
+
+    if (spec.kind === "code-copy" && spec.codeCopy !== undefined) {
+      const key = `${spec.codeCopy.from}:${spec.codeCopy.to}`;
+      if (copiedRanges.has(key)) continue;
+      copiedRanges.add(key);
+      ranges.push(
+        Decoration.widget({
+          widget: new CodeCopyWidget(
+            spec.codeCopy.from,
+            spec.codeCopy.to,
+            spec.codeCopy.block,
+          ),
+          side: 1,
+        }).range(spec.from),
+      );
       continue;
     }
 
@@ -1725,6 +1831,8 @@ const progressiveRenderingTheme = EditorView.theme({
     backgroundColor: "var(--code-block-bg, #f7efe4)",
   },
   "&.cm-md-hybrid .cm-line.cm-md-code-block-start": {
+    position: "relative",
+    paddingRight: "5.5em",
     paddingTop: ".75em",
     borderTop: "1px solid var(--code-border, #d9d2c5)",
     borderTopLeftRadius: "6px",
@@ -1740,6 +1848,35 @@ const progressiveRenderingTheme = EditorView.theme({
     color: "var(--text-muted, #7c6759)",
     fontSize: "0.82em",
     fontWeight: "650",
+  },
+  ".md-code-copy": {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    verticalAlign: "middle",
+    marginLeft: ".25em",
+    minWidth: "1.7em",
+    minHeight: "1.7em",
+    padding: ".1em .3em",
+    border: "1px solid var(--code-border, #d9d2c5)",
+    borderRadius: "4px",
+    background: "var(--code-block-bg, #f7efe4)",
+    color: "var(--editor-fg, #292722)",
+    font: "12px/1.4 system-ui, sans-serif",
+    cursor: "pointer",
+    opacity: ".7",
+  },
+  ".md-code-copy:hover, .md-code-copy:focus-visible": { opacity: "1" },
+  ".md-code-copy:focus-visible": {
+    outline: "2px solid var(--accent-strong, #9b5c39)",
+    outlineOffset: "2px",
+  },
+  ".md-code-copy-block": {
+    position: "absolute",
+    right: ".65em",
+    top: ".65em",
+    minWidth: "5em",
+    margin: "0",
   },
   ".cm-md-image-widget": {
     display: "inline-flex",
