@@ -31,7 +31,21 @@ const appBinaryPath = path.resolve(
 
 export const config = {
   runner: "local",
-  specs: ["./tests/native/m4-native.spec.mjs"],
+  specs: [
+    [
+      "./tests/native/recovery-transport.spec.mjs",
+      "./tests/native/m4-native.spec.mjs",
+      "./tests/native/split-scroll.spec.mjs",
+      "./tests/native/pdf-export.spec.mjs",
+      "./tests/native/word-visual.spec.mjs",
+      "./tests/native/soft-line-breaks.spec.mjs",
+      "./tests/native/consecutive-spaces.spec.mjs",
+      "./tests/native/hard-break.spec.mjs",
+      "./tests/native/document-information.spec.mjs",
+      "./tests/native/figure-pagination.spec.mjs",
+      "./tests/native/recent-editing.spec.mjs",
+    ],
+  ],
   maxInstances: 1,
   logLevel: "warn",
   outputDir: runDirectory,
@@ -62,6 +76,14 @@ export const config = {
           MDEDITOR_NATIVE_TEST_DATA: path.join(runDirectory, "app-data"),
           MDEDITOR_NATIVE_WORKSPACE_ROOT: nativeWorkspaceRoot(runDirectory),
           MDEDITOR_NATIVE_IMAGE_PATH: nativeImagePath(runDirectory),
+          MDEDITOR_NATIVE_DOCX_EXPORT_PATH: path.join(
+            runDirectory,
+            "docx-output.docx",
+          ),
+          MDEDITOR_NATIVE_PDF_EXPORT_PATH: path.join(
+            runDirectory,
+            "pdf-output.pdf",
+          ),
           MDEDITOR_NATIVE_SAVE_COPY_PATH: path.join(
             runDirectory,
             "files",

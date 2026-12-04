@@ -1,12 +1,14 @@
 import { useLayoutEffect, useRef } from "react";
 
-export type DocumentTabAction = "rename" | "copyPath" | "reveal";
+export type DocumentTabAction =
+  "rename" | "copyPath" | "reveal" | "revealInWorkspace";
 
 export function DocumentTabMenu({
   x,
   y,
   canRename,
   canAccessPath,
+  canRevealInWorkspace,
   onAction,
   onClose,
 }: {
@@ -14,6 +16,7 @@ export function DocumentTabMenu({
   readonly y: number;
   readonly canRename: boolean;
   readonly canAccessPath: boolean;
+  readonly canRevealInWorkspace: boolean;
   readonly onAction: (action: DocumentTabAction) => void;
   readonly onClose: (restoreFocus?: boolean) => void;
 }) {
@@ -94,6 +97,15 @@ export function DocumentTabMenu({
       >
         复制文件路径
       </button>
+      {canRevealInWorkspace ? (
+        <button
+          role="menuitem"
+          type="button"
+          onClick={() => onAction("revealInWorkspace")}
+        >
+          在工作区定位文件
+        </button>
+      ) : null}
       <button
         role="menuitem"
         type="button"

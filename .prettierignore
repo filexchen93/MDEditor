@@ -7,3 +7,37 @@ playwright-report
 test-results
 pnpm-lock.yaml
 tests/fixtures/spec/*.json
+# Preserve the exact HTML downloaded by runtime export tests.
+docs/assets/footnote-output/reading-*.html
+# Preserve exact HTML downloads in the sealed preview-row evidence archive.
+docs/assets/preview-table-rows/exports/styled.html
+docs/assets/preview-table-rows/exports/unstyled.html
+# Preserve exact native performance reports and their recorded SHA-256 values.
+docs/assets/input-performance/edit-metadata-*.json
+# Preserve exact runtime PDF validation reports.
+docs/assets/native-pdf/native-*-proof.json
+# Preserve exact native table-column validation reports.
+docs/assets/table-columns/native-*-proof.json
+# Preserve exact native Word page and package validation reports.
+docs/assets/word-visual/native-*-proof.json
+docs/assets/word-visual/native-*.svg
+# Preserve exact diagram color/layout validation reports and SVG export bytes.
+docs/assets/word-graphics/native-*-proof.json
+docs/assets/word-graphics/native-*.svg
+# Preserve exact DOCX title conversion inputs and validation reports.
+docs/assets/word-titles/native-*-proof.json
+docs/assets/word-titles/native-*.html
+docs/assets/word-titles/native-*.svg
+# Preserve exact browser failure contexts from the list-level audit.
+
+docs/assets/list-levels/*-context.md
+# Preserve exact browser failure contexts from the explicit-copy audit.
+docs/assets/clipboard-commands/before/*-context.md
+# Keep the sealed page-pagination reports and their recorded hashes byte-exact.
+docs/assets/figure-pagination/**/*.json
+# Preserve the raw page and native reports in the continuation evidence archive.
+docs/assets/flowchart-continuation/**/*.json
+# Preserve exact geometry and scroll-event evidence from the split-scroll audit.
+docs/assets/split-scroll/**/*.json
+# Preserve the byte-exact sealed image-shortcut raw reports and command files.
+docs/assets/image-shortcuts/raw/**/*.json

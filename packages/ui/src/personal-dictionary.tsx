@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { MAX_CUSTOM_WORDS } from "@mdeditor/editor-core";
+import { isImeComposing } from "./keyboard-composition.js";
 
 export function PersonalDictionary({
   words,
@@ -26,6 +27,7 @@ export function PersonalDictionary({
           maxLength={64}
           onChange={(event) => setDraft(event.currentTarget.value)}
           onKeyDown={(event) => {
+            if (isImeComposing(event.nativeEvent)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               if (onAdd(draft)) setDraft("");

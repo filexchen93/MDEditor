@@ -5,6 +5,9 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   resolve: {
     alias: {
+      "@mdeditor/code-syntax": fileURLToPath(
+        new URL("./packages/code-syntax/src/index.ts", import.meta.url),
+      ),
       "@mdeditor/document-session": fileURLToPath(
         new URL("./packages/document-session/src/index.ts", import.meta.url),
       ),

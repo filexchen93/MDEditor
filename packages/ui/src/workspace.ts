@@ -22,6 +22,7 @@ export type WorkspaceAction =
       readonly session: DocumentSession;
     }
   | { readonly type: "activate"; readonly id: string }
+  | { readonly type: "cycle"; readonly direction: -1 | 1 }
   | { readonly type: "add"; readonly session: DocumentSession }
   | { readonly type: "replace"; readonly session: DocumentSession }
   | {
@@ -31,11 +32,25 @@ export type WorkspaceAction =
     }
   | { readonly type: "edit"; readonly id: string; readonly text: string }
   | {
+      readonly type: "edit";
+      readonly id: string;
+      readonly change: Pick<DocumentSession, "hasFinalNewline"> & {
+        readonly atSavePoint?: boolean;
+      };
+    }
+  | {
+      readonly type: "syncedLinks";
+      readonly id: string;
+      readonly path: string;
+      readonly diskFingerprint: string;
+    }
+  | {
       readonly type: "save";
       readonly id: string;
       readonly path: string;
       readonly diskFingerprint: string;
       readonly revision: number;
+      readonly atSavePoint?: boolean;
     }
   | {
       readonly type: "relocate";
@@ -88,9 +103,25 @@ export function workspaceReducer(
       return state.tabs.some(({ id }) => id === action.id)
         ? { ...state, activeId: action.id }
         : state;
-    case "add":
-      return state.tabs.some(({ id }) => id === action.session.id)
-        ? { ...state, activeId: action.session.id }
+    case "cycle": {
+      if (state.tabs.length < 2) return state;
+      const index = state.tabs.findIndex(({ id }) => id === state.activeId);
+      if (index < 0) return state;
+      const next =
+        state.tabs[
+          (index + action.direction + state.tabs.length) % state.tabs.length
+        ];
+      return next === undefined ? state : { ...state, activeId: next.id };
+    }
+    case "add": {
+      const existing = state.tabs.find(
+        ({ id, session }) =>
+          id === action.session.id ||
+          (action.session.path !== null &&
+            session.path === action.session.path),
+      );
+      return existing !== undefined
+        ? { ...state, activeId: existing.id }
         : {
             activeId: action.session.id,
             tabs: [
@@ -98,6 +129,7 @@ export function workspaceReducer(
               { id: action.session.id, session: action.session },
             ],
           };
+    }
     case "replace":
       return createWorkspaceState(action.session);
     case "replaceAll":
@@ -114,17 +146,36 @@ export function workspaceReducer(
     case "edit":
       return updateTab(state, action.id, (tab) => ({
         ...tab,
-        session: recordEdit(tab.session, action.text),
+        session: recordEdit(
+          tab.session,
+          "text" in action ? action.text : action.change,
+        ),
       }));
     case "save":
+      return updateTab(state, action.id, (tab) => {
+        // A late acknowledgement may follow a reload with a fresh revision
+        // counter. Exact snapshot comparison must win over colliding numbers.
+        const session =
+          action.atSavePoint === false &&
+          tab.session.currentRevision <= action.revision
+            ? { ...tab.session, currentRevision: action.revision + 1 }
+            : tab.session;
+        return {
+          ...tab,
+          session: recordSave(
+            session,
+            action.diskFingerprint,
+            action.path,
+            action.atSavePoint === true
+              ? session.currentRevision
+              : action.revision,
+          ),
+        };
+      });
+    case "syncedLinks":
       return updateTab(state, action.id, (tab) => ({
         ...tab,
-        session: recordSave(
-          tab.session,
-          action.diskFingerprint,
-          action.path,
-          action.revision,
-        ),
+        session: recordSave(tab.session, action.diskFingerprint, action.path),
       }));
     case "relocate": {
       const paths = new Map(

@@ -31,19 +31,48 @@ function waitForFrameLoad(frame: HTMLIFrameElement): Promise<void> {
   });
 }
 
-function canvasToPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob === null) {
         reject(new Error("浏览器未能生成 PNG"));
         return;
       }
-      void blob.arrayBuffer().then(
-        (buffer) => resolve(new Uint8Array(buffer)),
-        () => reject(new Error("读取 PNG 数据失败")),
-      );
+      resolve(blob);
     }, "image/png");
   });
+}
+
+async function canvasToPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  const png = await canvasToPngBlob(canvas);
+  return new Uint8Array(await png.arrayBuffer());
+}
+
+export async function renderMermaidToPng(
+  source: string,
+  scale: 1 | 2,
+): Promise<Blob> {
+  const { renderMermaidImage } = await import("@mdeditor/renderers/mermaid");
+  const diagram = await renderMermaidImage(source);
+  const width = Math.ceil(diagram.width * scale);
+  const height = Math.ceil(diagram.height * scale);
+  if (
+    width > maximumImageExportHeight ||
+    height > maximumImageExportHeight ||
+    width * height > maximumImageExportPixels
+  )
+    throw new Error("图表尺寸超过图片导出上限");
+
+  const image = new Image();
+  image.src = diagram.dataUrl;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("无法分配图表画布");
+  context.drawImage(image, 0, 0, diagram.width * scale, diagram.height * scale);
+  return canvasToPngBlob(canvas);
 }
 
 function collectKatexCss(): string {

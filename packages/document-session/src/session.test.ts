@@ -31,6 +31,27 @@ describe("DocumentSession revisions", () => {
     expect(recordEdit(session, "line").hasFinalNewline).toBe(false);
   });
 
+  it("accepts edit metadata while retaining immediate dirty and asynchronous-save revisions", () => {
+    const initial = createUntitledSession("metadata");
+    const first = recordEdit(initial, { hasFinalNewline: true });
+    const second = recordEdit(first, { hasFinalNewline: false });
+    const saved = recordSave(
+      second,
+      "fingerprint",
+      "C:/中文.md",
+      first.currentRevision,
+    );
+    expect(first).toMatchObject({ currentRevision: 1, hasFinalNewline: true });
+    expect(saved).toMatchObject({
+      currentRevision: 2,
+      savedRevision: 1,
+      hasFinalNewline: false,
+    });
+    expect(isDirty(saved)).toBe(true);
+    const readOnly = { ...initial, readOnly: true };
+    expect(recordEdit(readOnly, { hasFinalNewline: true })).toBe(readOnly);
+  });
+
   it("keeps edits made during an asynchronous save dirty", () => {
     const firstEdit = recordEdit(
       createUntitledSession("document-async"),

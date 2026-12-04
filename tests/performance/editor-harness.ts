@@ -1,4 +1,6 @@
 import { createSourceEditor } from "../../packages/editor-core/src/index.js";
+import type { ComplexBlockRenderers } from "../../packages/editor-core/src/index.js";
+import { createMarkdown, createMixedMarkdown } from "./corpora.mjs";
 
 interface CorpusResult {
   readonly bytes: number;
@@ -11,10 +13,16 @@ interface CorpusResult {
   readonly dispatchToPaintP95Ms: number;
   readonly dispatchSyncP95Ms: number;
   readonly paintWaitP95Ms: number;
+  readonly previewReadyMs: number;
+  readonly previewErrors: number;
+  readonly previewWidgets: Readonly<
+    Record<"table" | "image" | "katex" | "mermaid", number>
+  >;
 }
 
 interface EditorBenchmarkResult {
   readonly corpora: readonly CorpusResult[];
+  readonly mixedCorpora: readonly CorpusResult[];
   readonly longLine: {
     readonly bytes: number;
     readonly openToEditableMs: number;
@@ -49,18 +57,18 @@ function nextPaint(): Promise<void> {
   });
 }
 
-function createMarkdown(size: number): string {
-  const block = [
-    "## 性能基线标题\n",
-    "包含 **强调**、[链接](https://example.com) 与 `code` 的中英文段落。🙂\n",
-    "> 渐进渲染只派生视图，不修改源码。\n",
-    "- [ ] task\n- nested item\n\n",
-  ].join("");
-  const blockBytes = textEncoder.encode(block).byteLength;
-  const completeBlocks = Math.floor(size / blockBytes);
-  const remainingBytes = size - completeBlocks * blockBytes;
-  return block.repeat(completeBlocks) + "x".repeat(remainingBytes);
-}
+const complexRenderers: ComplexBlockRenderers = {
+  katex: async (context) => {
+    const { renderKatex } =
+      await import("../../packages/renderers/src/katex.js");
+    if (!context.signal.aborted) renderKatex(context);
+  },
+  mermaid: async (context) => {
+    const { renderMermaid } =
+      await import("../../packages/renderers/src/mermaid.js");
+    if (!context.signal.aborted) await renderMermaid(context);
+  },
+};
 
 async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(
@@ -81,13 +89,21 @@ function percentile(values: readonly number[], quantile: number): number {
   return sorted[index] ?? 0;
 }
 
-async function profileCorpus(bytes: number): Promise<CorpusResult> {
-  const text = createMarkdown(bytes);
+async function profileCorpus(
+  bytes: number,
+  mixed = false,
+): Promise<CorpusResult> {
+  const text = mixed ? createMixedMarkdown(bytes) : createMarkdown(bytes);
   const documentLength = text.length;
   root.replaceChildren();
 
   const startedAt = performance.now();
-  const editor = createSourceEditor({ parent: root, text, mode: "source" });
+  const editor = createSourceEditor({
+    parent: root,
+    text,
+    mode: "source",
+    complexRenderers: mixed ? complexRenderers : undefined,
+  });
   editor.focus();
   await nextPaint();
   const openToEditableMs = performance.now() - startedAt;
@@ -96,6 +112,22 @@ async function profileCorpus(bytes: number): Promise<CorpusResult> {
   editor.setMode("hybrid");
   await nextPaint();
   const hybridActivationMs = performance.now() - hybridStartedAt;
+  const previewStartedAt = performance.now();
+  while (
+    root.querySelector('[data-md-render-state="loading"]') &&
+    performance.now() - previewStartedAt < 20000
+  )
+    await nextPaint();
+  const previewReadyMs = performance.now() - hybridStartedAt;
+  const previewErrors = root.querySelectorAll(
+    '[data-md-render-state="error"], [data-md-render-state="loading"]',
+  ).length;
+  const previewWidgets = {
+    table: root.querySelectorAll(".cm-md-table-preview").length,
+    image: root.querySelectorAll(".cm-md-image-widget img").length,
+    katex: root.querySelectorAll('[data-md-complex-widget="katex"]').length,
+    mermaid: root.querySelectorAll('[data-md-complex-widget="mermaid"]').length,
+  };
 
   const outlineStartedAt = performance.now();
   const outlineItems = await new Promise<number>((resolve, reject) => {
@@ -146,6 +178,9 @@ async function profileCorpus(bytes: number): Promise<CorpusResult> {
     dispatchToPaintP95Ms: percentile(dispatchDurations, 0.95),
     dispatchSyncP95Ms: percentile(dispatchSyncDurations, 0.95),
     paintWaitP95Ms: percentile(paintWaitDurations, 0.95),
+    previewReadyMs,
+    previewErrors,
+    previewWidgets,
   };
   editor.destroy();
   root.replaceChildren();
@@ -211,6 +246,10 @@ window.runMDEditorBenchmark = async () => {
     await profileCorpus(1024 * 1024),
     await profileCorpus(10 * 1024 * 1024),
   ];
+  const mixedCorpora = [
+    await profileCorpus(1024 * 1024, true),
+    await profileCorpus(10 * 1024 * 1024, true),
+  ];
   const longLine = await profileLongLine(1024 * 1024);
   const viewportWidgets = await profileWidgets(1000);
   await nextPaint();
@@ -255,9 +294,40 @@ window.runMDEditorBenchmark = async () => {
   ) {
     breaches.push("Image widgets were not bounded to the viewport");
   }
+  for (const corpus of mixedCorpora) {
+    const megabytes = corpus.bytes / 1024 / 1024;
+    if (corpus.outlineReadyMs > (megabytes === 1 ? 3000 : 10000))
+      breaches.push(
+        `${megabytes} MiB mixed-document outline-ready exceeded its budget`,
+      );
+    if (
+      corpus.outlineItems !==
+      (createMixedMarkdown(corpus.bytes).match(/^## /gmu) ?? []).length
+    )
+      breaches.push(
+        `${megabytes} MiB mixed-document outline omitted or invented headings`,
+      );
+    if (corpus.dispatchToPaintP95Ms > (megabytes === 1 ? 250 : 500))
+      breaches.push(
+        `${megabytes} MiB mixed-document dispatch-to-paint P95 exceeded its budget`,
+      );
+    if (corpus.openToEditableMs > (megabytes === 1 ? 3000 : 10000))
+      breaches.push(
+        `${megabytes} MiB mixed-document open-to-editable exceeded its budget`,
+      );
+    if (corpus.previewErrors)
+      breaches.push(
+        `${megabytes} MiB mixed-document preview contained failed or incomplete renderers`,
+      );
+    if (Object.values(corpus.previewWidgets).some((count) => count === 0))
+      breaches.push(
+        `${megabytes} MiB mixed-document fixture did not exercise all preview types`,
+      );
+  }
 
   return {
     corpora,
+    mixedCorpora,
     longLine,
     viewportWidgets,
     longTasks: {

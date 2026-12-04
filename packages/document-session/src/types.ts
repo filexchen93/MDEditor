@@ -94,6 +94,11 @@ export interface WorkspaceImageMovePreview {
   readonly truncated: boolean;
 }
 
+export interface WorkspaceImageLinkApproval {
+  readonly expectedPreview: WorkspaceImageMovePreview;
+  readonly openDocumentFingerprints: Readonly<Record<string, string>>;
+}
+
 export interface WorkspaceImageConsolidationCopy {
   readonly sourceRelativePath: string;
   readonly destinationRelativePath: string;
@@ -239,6 +244,32 @@ export interface RenameDocumentRequest {
   readonly expectedFingerprint: string;
   readonly workspaceRoot?: string;
   readonly expectedLinkPreview?: WorkspaceDocumentMovePreview;
+  readonly openDocumentFingerprints?: Readonly<Record<string, string>>;
+}
+
+export interface OpenDocumentLinkUpdate {
+  readonly originalPath: string;
+  readonly path: string;
+  readonly diskFingerprint: string;
+  readonly changes: readonly {
+    readonly from: number;
+    readonly to: number;
+    readonly insert: string;
+  }[];
+}
+
+export interface RenamedDocumentFile extends SavedDocumentFile {
+  readonly openUpdates: readonly OpenDocumentLinkUpdate[];
+}
+
+export interface WorkspaceLinkMoveResult {
+  readonly changedDocuments: readonly string[];
+  readonly openUpdates: readonly OpenDocumentLinkUpdate[];
+}
+
+export interface WorkspaceDocumentLinkMoveApproval {
+  readonly expectedPreview: WorkspaceDocumentMovePreview;
+  readonly openDocumentFingerprints: Readonly<Record<string, string>>;
 }
 
 export interface ExportHtmlRequest {
@@ -246,14 +277,48 @@ export interface ExportHtmlRequest {
   readonly suggestedName: string;
 }
 
+export interface ExportPdfRequest {
+  readonly bytes: Uint8Array;
+  readonly suggestedName: string;
+  readonly metadata?: ExportDocumentMetadata;
+}
+
+export interface ExportDocumentMetadata {
+  readonly title: string;
+  readonly authors: readonly string[];
+  readonly subject: string;
+  readonly description: string;
+  readonly keywords: readonly string[];
+}
+
 export interface ExportImageRequest {
   readonly bytes: Uint8Array;
   readonly suggestedName: string;
 }
 
+export type ImageAssetDirectory =
+  "workspace-assets" | "document-assets" | "document-stem";
+
 export interface ExportDocxRequest {
   readonly bytes: Uint8Array;
   readonly suggestedName: string;
+  readonly referenceTemplateId?: string | null;
+  readonly metadata?: ExportDocumentMetadata;
+}
+
+export interface DocxReferenceTemplate {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface ExportDocxResult {
+  readonly path: string;
+  readonly warnings: readonly string[];
+}
+
+export interface ImportDocxReferenceRequest {
+  readonly bytes: Uint8Array;
+  readonly fileName: string;
 }
 
 export interface PandocStatus {
@@ -294,7 +359,10 @@ export interface DocumentAdapter {
   readonly subscribeExternalDocuments: (
     listener: (event: ExternalDocumentEvent) => void,
   ) => Promise<() => void>;
-  readonly openWorkspace: () => Promise<OpenedWorkspace | null>;
+  readonly openWorkspace: (
+    initialRoot?: string,
+  ) => Promise<OpenedWorkspace | null>;
+  readonly listRecentWorkspaces?: () => Promise<readonly string[]>;
   readonly refreshWorkspace: (root: string) => Promise<OpenedWorkspace>;
   readonly closeWorkspace: (root: string) => Promise<void>;
   readonly subscribeWorkspaceChanges: (
@@ -304,21 +372,27 @@ export interface DocumentAdapter {
     root: string,
     relativePath: string,
   ) => Promise<OpenedDocumentFile>;
+  readonly readWorkspaceDocument: (
+    root: string,
+    relativePath: string,
+  ) => Promise<OpenedDocumentFile>;
   readonly openWorkspaceLink: (
     root: string,
     sourceRelativePath: string,
     target: string,
-  ) => Promise<OpenedWorkspaceLink>;
+  ) => Promise<OpenedWorkspaceLink | { readonly missingRelativePath: string }>;
   readonly openExternalUrl: (url: string) => Promise<void>;
   readonly importWorkspaceImage: (
     root: string,
     sourceRelativePath: string,
+    assetDirectory?: ImageAssetDirectory,
   ) => Promise<ImportedWorkspaceImage | null>;
   readonly importWorkspaceImageData: (
     root: string,
     sourceRelativePath: string,
     fileName: string,
     bytes: Uint8Array,
+    assetDirectory?: ImageAssetDirectory,
   ) => Promise<ImportedWorkspaceImage>;
   readonly readWorkspaceImage: (
     root: string,
@@ -327,15 +401,19 @@ export interface DocumentAdapter {
   ) => Promise<string>;
   readonly importDocumentImage: (
     documentPath: string,
+    assetDirectory?: ImageAssetDirectory,
   ) => Promise<ImportedWorkspaceImage | null>;
   readonly importDocumentImageData: (
     documentPath: string,
     fileName: string,
     bytes: Uint8Array,
+    assetDirectory?: ImageAssetDirectory,
   ) => Promise<ImportedWorkspaceImage>;
   readonly importDroppedDocumentImage: (
     documentPath: string,
     droppedPath: string,
+    assetDirectory?: ImageAssetDirectory,
+    workspaceRoot?: string,
   ) => Promise<ImportedWorkspaceImage>;
   readonly readDocumentImage: (
     documentPath: string,
@@ -365,12 +443,14 @@ export interface DocumentAdapter {
     root: string,
     sourceRelativePath: string,
     destinationRelativePath: string,
-  ) => Promise<readonly string[]>;
+    approval: WorkspaceImageLinkApproval,
+  ) => Promise<WorkspaceLinkMoveResult>;
   readonly copyWorkspaceImageWithReferences: (
     root: string,
     sourceRelativePath: string,
     destinationRelativePath: string,
-  ) => Promise<readonly string[]>;
+    approval: WorkspaceImageLinkApproval,
+  ) => Promise<WorkspaceLinkMoveResult>;
   readonly previewWorkspaceImageConsolidation: (
     root: string,
     destinationRelativePath: string,
@@ -379,7 +459,8 @@ export interface DocumentAdapter {
     root: string,
     destinationRelativePath: string,
     expectedPreview: WorkspaceImageConsolidationPreview,
-  ) => Promise<readonly string[]>;
+    openDocumentFingerprints: Readonly<Record<string, string>>,
+  ) => Promise<WorkspaceLinkMoveResult>;
   readonly previewWorkspaceDocumentMove: (
     root: string,
     sourceRelativePath: string,
@@ -389,7 +470,8 @@ export interface DocumentAdapter {
     root: string,
     sourceRelativePath: string,
     destinationRelativePath: string,
-  ) => Promise<readonly string[]>;
+    approval: WorkspaceDocumentLinkMoveApproval,
+  ) => Promise<WorkspaceLinkMoveResult>;
   readonly createWorkspaceFile: (
     root: string,
     relativePath: string,
@@ -417,7 +499,10 @@ export interface DocumentAdapter {
     relativePath: string,
     expectedReferences: readonly WorkspaceImageReference[],
   ) => Promise<void>;
-  readonly releaseDocumentAuthorization: (path: string) => Promise<void>;
+  readonly releaseDocumentAuthorization: (
+    path: string,
+    rememberClosed?: boolean,
+  ) => Promise<void>;
   readonly subscribeWorkspaceSearch: (
     listener: (event: WorkspaceSearchEvent) => void,
   ) => Promise<() => void>;
@@ -428,21 +513,38 @@ export interface DocumentAdapter {
     options: WorkspaceSearchOptions,
   ) => Promise<void>;
   readonly cancelWorkspaceSearch: (requestId: string) => Promise<void>;
-  readonly openRecentDocument: (path: string) => Promise<OpenedDocumentFile>;
+  readonly openRecentDocument: (
+    path: string,
+    reopenClosed?: boolean,
+  ) => Promise<OpenedDocumentFile>;
   readonly listRecentDocuments: () => Promise<readonly string[]>;
   readonly saveDocument: (
     request: SaveDocumentRequest,
   ) => Promise<SavedDocumentFile>;
   readonly renameDocument: (
     request: RenameDocumentRequest,
-  ) => Promise<SavedDocumentFile>;
+  ) => Promise<RenamedDocumentFile>;
   readonly saveDocumentAs: (
     request: SaveDocumentAsRequest,
   ) => Promise<SavedDocumentFile | null>;
   readonly exportHtml: (request: ExportHtmlRequest) => Promise<string | null>;
+  readonly exportPdf?: (request: ExportPdfRequest) => Promise<string | null>;
   readonly exportImage: (request: ExportImageRequest) => Promise<string | null>;
   readonly getPandocStatus: () => Promise<PandocStatus>;
-  readonly exportDocx: (request: ExportDocxRequest) => Promise<string | null>;
+  readonly getDocxReferenceTemplate: () => Promise<DocxReferenceTemplate | null>;
+  readonly getDocxExportPageBounds?: (
+    referenceTemplateId: string | null,
+  ) => Promise<{
+    readonly widthPoints: number;
+    readonly heightPoints: number;
+  }>;
+  readonly importDocxReferenceTemplate: (
+    request: ImportDocxReferenceRequest,
+  ) => Promise<DocxReferenceTemplate>;
+  readonly clearDocxReferenceTemplate: () => Promise<void>;
+  readonly exportDocx: (
+    request: ExportDocxRequest,
+  ) => Promise<ExportDocxResult | null>;
   readonly loadRecoverySnapshot: () => Promise<RecoverySnapshot | null>;
   readonly saveRecoverySnapshot: (snapshot: RecoverySnapshot) => Promise<void>;
   readonly clearRecoverySnapshot: () => Promise<void>;

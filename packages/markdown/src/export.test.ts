@@ -40,6 +40,37 @@ describe("HTML export naming", () => {
 describe("safe HTML document shell", () => {
   const body = '<h1 id="safe">安全正文</h1>';
 
+  it.each([
+    ["A4", "portrait", "normal", 257],
+    ["A4", "landscape", "wide", 150],
+    ["Letter", "portrait", "narrow", 259.4],
+    ["Letter", "landscape", "wide", 155.9],
+  ] as const)(
+    "bounds printed figures to %s %s with %s margins",
+    (pageSize, orientation, margin, availableHeight) => {
+      const html = createSafeHtmlDocument({
+        body,
+        title: "中文图表",
+        theme: "paper",
+        printLayout: {
+          pageSize,
+          orientation,
+          margin,
+          pageBreakBetweenTopLevelHeadings: false,
+          headerTemplate: "",
+          footerTemplate: "",
+        },
+      });
+      expect(html).toContain(
+        `max-height: calc(${availableHeight}mm - 2.5em); object-fit: contain`,
+      );
+      expect(html).toContain(
+        ".md-diagram-mermaid { overflow: visible; line-height: 0; break-inside: avoid; }",
+      );
+      expect(html).toContain(body);
+    },
+  );
+
   it("wraps the shared safe body with the styled export presentation", () => {
     const html = createSafeHtmlDocument({
       body,

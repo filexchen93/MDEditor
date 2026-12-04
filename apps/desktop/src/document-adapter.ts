@@ -1,19 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { bytesFromBase64, bytesToBase64 } from "./byte-transport.js";
 
 import type { AppShellProps } from "@mdeditor/ui";
 import {
   DocumentConflictError,
   type RestoredApplicationSession,
   parseRecoverySnapshot,
-  serializeRecoverySnapshot,
+  serializeRecoverySnapshotAsync,
   type WorkspaceImageInspection,
   type WorkspaceImageConsolidationPreview,
   type WorkspaceImageMovePreview,
   type WorkspaceImageReferenceInspection,
   type WorkspaceDocumentMovePreview,
+  type WorkspaceLinkMoveResult,
   type WorkspaceSearchEvent,
+  type ExportDocxResult,
 } from "@mdeditor/document-session";
 
 type DocumentAdapter = NonNullable<AppShellProps["documentAdapter"]>;
@@ -22,6 +25,9 @@ type OpenedDocument = NonNullable<OpenedDocumentFile>;
 type SaveDocumentRequest = Parameters<DocumentAdapter["saveDocument"]>[0];
 type SaveDocumentAsRequest = Parameters<DocumentAdapter["saveDocumentAs"]>[0];
 type ExportHtmlRequest = Parameters<DocumentAdapter["exportHtml"]>[0];
+type ExportPdfRequest = Parameters<
+  NonNullable<DocumentAdapter["exportPdf"]>
+>[0];
 type ExportImageRequest = Parameters<DocumentAdapter["exportImage"]>[0];
 type ExportDocxRequest = Parameters<DocumentAdapter["exportDocx"]>[0];
 type SavedDocumentFile = Awaited<ReturnType<DocumentAdapter["saveDocument"]>>;
@@ -29,7 +35,7 @@ type OpenedWorkspace = Awaited<ReturnType<DocumentAdapter["openWorkspace"]>>;
 
 interface OpenDocumentResponse {
   readonly path: string;
-  readonly bytes: number[];
+  readonly bytes: string;
   readonly diskFingerprint: string;
 }
 
@@ -51,36 +57,35 @@ interface ImportedWorkspaceImageResponse {
 
 interface SaveDocumentPayload {
   readonly path: string;
-  readonly bytes: number[];
+  readonly bytes: string;
   readonly expectedFingerprint: string;
 }
 
 interface SaveDocumentAsPayload {
-  readonly bytes: number[];
+  readonly bytes: string;
   readonly suggestedName: string;
 }
 
 interface ExportHtmlPayload {
-  readonly bytes: number[];
+  readonly bytes: string;
   readonly suggestedName: string;
 }
 
 interface ExportImagePayload {
-  readonly bytes: number[];
+  readonly bytes: string;
   readonly suggestedName: string;
 }
 
-interface ExportDocxPayload {
-  readonly bytes: number[];
-  readonly suggestedName: string;
-}
+type ExportDocxPayload = Omit<ExportDocxRequest, "bytes"> & {
+  readonly bytes: string;
+};
 
 function toSavedDocument(response: SavedDocumentFile): SavedDocumentFile {
   return response;
 }
 
 function toOpenedDocument(response: OpenDocumentResponse): OpenedDocument {
-  return { ...response, bytes: Uint8Array.from(response.bytes) };
+  return { ...response, bytes: bytesFromBase64(response.bytes) };
 }
 
 function toExternalDocumentEvent(response: ExternalDocumentResponse) {
@@ -145,8 +150,15 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       });
     },
 
-    async openWorkspace(): Promise<OpenedWorkspace> {
-      return invoke<OpenedWorkspace>("open_workspace");
+    async openWorkspace(initialRoot): Promise<OpenedWorkspace> {
+      return invoke<OpenedWorkspace>(
+        "open_workspace",
+        initialRoot === undefined ? undefined : { initialRoot },
+      );
+    },
+
+    async listRecentWorkspaces() {
+      return invoke<readonly string[]>("list_recent_workspaces");
     },
 
     async refreshWorkspace(root) {
@@ -173,11 +185,19 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       return toOpenedDocument(response);
     },
 
-    async openWorkspaceLink(root, sourceRelativePath, target) {
-      const response = await invoke<OpenWorkspaceLinkResponse>(
-        "open_workspace_link",
-        { root, sourceRelativePath, target },
+    async readWorkspaceDocument(root, relativePath) {
+      const response = await invoke<OpenDocumentResponse>(
+        "read_workspace_document",
+        { root, relativePath },
       );
+      return toOpenedDocument(response);
+    },
+
+    async openWorkspaceLink(root, sourceRelativePath, target) {
+      const response = await invoke<
+        OpenWorkspaceLinkResponse | { readonly missingRelativePath: string }
+      >("open_workspace_link", { root, sourceRelativePath, target });
+      if ("missingRelativePath" in response) return response;
       return {
         ...response,
         document: toOpenedDocument(response.document),
@@ -188,21 +208,28 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       await openUrl(url);
     },
 
-    async importWorkspaceImage(root, sourceRelativePath) {
+    async importWorkspaceImage(root, sourceRelativePath, assetDirectory) {
       return invoke<ImportedWorkspaceImageResponse | null>(
         "import_workspace_image",
-        { root, sourceRelativePath },
+        { root, sourceRelativePath, assetDirectory: assetDirectory ?? null },
       );
     },
 
-    async importWorkspaceImageData(root, sourceRelativePath, fileName, bytes) {
+    async importWorkspaceImageData(
+      root,
+      sourceRelativePath,
+      fileName,
+      bytes,
+      assetDirectory,
+    ) {
       return invoke<ImportedWorkspaceImageResponse>(
         "import_workspace_image_data",
         {
           root,
           sourceRelativePath,
           fileName,
-          bytes: [...bytes],
+          bytes: bytesToBase64(bytes),
+          assetDirectory: assetDirectory ?? null,
         },
       );
     },
@@ -215,30 +242,47 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       return response.dataUrl;
     },
 
-    async importDocumentImage(documentPath) {
+    async importDocumentImage(documentPath, assetDirectory) {
       return invoke<ImportedWorkspaceImageResponse | null>(
         "import_document_image",
         {
           documentPath,
+          assetDirectory: assetDirectory ?? null,
         },
       );
     },
 
-    async importDocumentImageData(documentPath, fileName, bytes) {
+    async importDocumentImageData(
+      documentPath,
+      fileName,
+      bytes,
+      assetDirectory,
+    ) {
       return invoke<ImportedWorkspaceImageResponse>(
         "import_document_image_data",
         {
           documentPath,
           fileName,
-          bytes: [...bytes],
+          bytes: bytesToBase64(bytes),
+          assetDirectory: assetDirectory ?? null,
         },
       );
     },
 
-    async importDroppedDocumentImage(documentPath, droppedPath) {
+    async importDroppedDocumentImage(
+      documentPath,
+      droppedPath,
+      assetDirectory,
+      workspaceRoot,
+    ) {
       return invoke<ImportedWorkspaceImageResponse>(
         "import_dropped_document_image",
-        { documentPath, droppedPath },
+        {
+          documentPath,
+          droppedPath,
+          assetDirectory: assetDirectory ?? null,
+          workspaceRoot: workspaceRoot ?? null,
+        },
       );
     },
 
@@ -292,24 +336,38 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       root,
       sourceRelativePath,
       destinationRelativePath,
+      approval,
     ) {
-      return invoke<readonly string[]>("move_workspace_image_with_references", {
-        root,
-        sourceRelativePath,
-        destinationRelativePath,
-      });
+      return invoke<WorkspaceLinkMoveResult>(
+        "move_workspace_image_with_references",
+        {
+          request: {
+            root,
+            sourceRelativePath,
+            destinationRelativePath,
+            ...approval,
+          },
+        },
+      );
     },
 
     async copyWorkspaceImageWithReferences(
       root,
       sourceRelativePath,
       destinationRelativePath,
+      approval,
     ) {
-      return invoke<readonly string[]>("copy_workspace_image_with_references", {
-        root,
-        sourceRelativePath,
-        destinationRelativePath,
-      });
+      return invoke<WorkspaceLinkMoveResult>(
+        "copy_workspace_image_with_references",
+        {
+          request: {
+            root,
+            sourceRelativePath,
+            destinationRelativePath,
+            ...approval,
+          },
+        },
+      );
     },
 
     async previewWorkspaceImageConsolidation(root, destinationRelativePath) {
@@ -323,11 +381,15 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       root,
       destinationRelativePath,
       expectedPreview,
+      openDocumentFingerprints,
     ) {
-      return invoke<readonly string[]>("consolidate_workspace_images", {
-        root,
-        destinationRelativePath,
-        expectedPreview,
+      return invoke<WorkspaceLinkMoveResult>("consolidate_workspace_images", {
+        request: {
+          root,
+          destinationRelativePath,
+          expectedPreview,
+          openDocumentFingerprints,
+        },
       });
     },
 
@@ -346,11 +408,17 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       root,
       sourceRelativePath,
       destinationRelativePath,
+      approval,
     ) {
-      return invoke<readonly string[]>("move_workspace_document_with_links", {
-        root,
-        sourceRelativePath,
-        destinationRelativePath,
+      return invoke<
+        Awaited<ReturnType<DocumentAdapter["moveWorkspaceDocumentWithLinks"]>>
+      >("move_workspace_document_with_links", {
+        request: {
+          root,
+          sourceRelativePath,
+          destinationRelativePath,
+          ...approval,
+        },
       });
     },
 
@@ -404,8 +472,8 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       });
     },
 
-    async releaseDocumentAuthorization(path) {
-      await invoke("release_document_authorization", { path });
+    async releaseDocumentAuthorization(path, rememberClosed) {
+      await invoke("release_document_authorization", { path, rememberClosed });
     },
 
     async subscribeWorkspaceSearch(listener) {
@@ -427,10 +495,13 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       await invoke("cancel_workspace_search", { requestId });
     },
 
-    async openRecentDocument(path): Promise<NonNullable<OpenedDocumentFile>> {
+    async openRecentDocument(
+      path,
+      reopenClosed,
+    ): Promise<NonNullable<OpenedDocumentFile>> {
       const response = await invoke<OpenDocumentResponse>(
         "open_recent_document",
-        { path },
+        { path, reopenClosed },
       );
       return toOpenedDocument(response);
     },
@@ -444,7 +515,7 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
     ): Promise<SavedDocumentFile> {
       const payload: SaveDocumentPayload = {
         ...request,
-        bytes: Array.from(request.bytes),
+        bytes: bytesToBase64(request.bytes),
       };
       try {
         return toSavedDocument(
@@ -470,8 +541,9 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
     },
 
     async renameDocument(request) {
-      return toSavedDocument(
-        await invoke<SavedDocumentFile>("rename_document", { request }),
+      return invoke<Awaited<ReturnType<DocumentAdapter["renameDocument"]>>>(
+        "rename_document",
+        { request },
       );
     },
 
@@ -480,7 +552,7 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
     ): Promise<SavedDocumentFile | null> {
       const payload: SaveDocumentAsPayload = {
         ...request,
-        bytes: Array.from(request.bytes),
+        bytes: bytesToBase64(request.bytes),
       };
       const response = await invoke<SavedDocumentFile | null>(
         "save_document_as",
@@ -492,15 +564,21 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
     async exportHtml(request: ExportHtmlRequest): Promise<string | null> {
       const payload: ExportHtmlPayload = {
         ...request,
-        bytes: Array.from(request.bytes),
+        bytes: bytesToBase64(request.bytes),
       };
       return invoke<string | null>("export_html", { request: payload });
+    },
+
+    async exportPdf(request: ExportPdfRequest): Promise<string | null> {
+      return invoke<string | null>("export_pdf", {
+        request: { ...request, bytes: bytesToBase64(request.bytes) },
+      });
     },
 
     async exportImage(request: ExportImageRequest): Promise<string | null> {
       const payload: ExportImagePayload = {
         ...request,
-        bytes: Array.from(request.bytes),
+        bytes: bytesToBase64(request.bytes),
       };
       return invoke<string | null>("export_image", { request: payload });
     },
@@ -509,25 +587,48 @@ export function createDesktopDocumentAdapter(): DocumentAdapter {
       return invoke("get_pandoc_status");
     },
 
-    async exportDocx(request: ExportDocxRequest): Promise<string | null> {
+    async getDocxReferenceTemplate() {
+      return invoke("get_docx_reference_template");
+    },
+
+    async getDocxExportPageBounds(referenceTemplateId) {
+      return invoke("get_docx_export_page_bounds", { referenceTemplateId });
+    },
+
+    async importDocxReferenceTemplate(request) {
+      return invoke("import_docx_reference_template", {
+        request: { ...request, bytes: bytesToBase64(request.bytes) },
+      });
+    },
+
+    async clearDocxReferenceTemplate() {
+      await invoke("clear_docx_reference_template");
+    },
+
+    async exportDocx(
+      request: ExportDocxRequest,
+    ): Promise<ExportDocxResult | null> {
       const payload: ExportDocxPayload = {
         ...request,
-        bytes: Array.from(request.bytes),
+        bytes: bytesToBase64(request.bytes),
       };
-      return invoke<string | null>("export_docx", { request: payload });
+      return invoke<ExportDocxResult | null>("export_docx", {
+        request: payload,
+      });
     },
 
     async loadRecoverySnapshot() {
-      const bytes = await invoke<number[] | null>("load_recovery_snapshot");
+      const bytes = await invoke<string | null>("load_recovery_snapshot");
       return bytes === null
         ? null
-        : parseRecoverySnapshot(Uint8Array.from(bytes));
+        : parseRecoverySnapshot(bytesFromBase64(bytes));
     },
 
     async saveRecoverySnapshot(snapshot) {
-      await invoke("save_recovery_snapshot", {
-        bytes: Array.from(serializeRecoverySnapshot(snapshot)),
-      });
+      await invoke(
+        "save_recovery_snapshot",
+        await serializeRecoverySnapshotAsync(snapshot),
+      );
     },
 
     async clearRecoverySnapshot() {

@@ -5,6 +5,16 @@ export interface DocumentDiffRow {
   readonly text: string;
 }
 
+export interface DocumentDiffHunk {
+  readonly from: number;
+  readonly to: number;
+  readonly insert: string;
+  readonly currentLine: number;
+  readonly diskLine: number;
+  readonly currentText: string;
+  readonly diskText: string;
+}
+
 /** Bounded line comparison; the original strings remain the reload/save source. */
 export function compareDocumentText(
   current: string,
@@ -14,6 +24,7 @@ export function compareDocumentText(
   readonly identical: boolean;
   readonly simplified: boolean;
   readonly truncated: boolean;
+  readonly hunks: readonly DocumentDiffHunk[];
 } {
   const excerpt = (text: string) =>
     text.length > 250_000
@@ -32,6 +43,48 @@ export function compareDocumentText(
   )
     suffix += 1;
   const rows: DocumentDiffRow[] = [];
+  const hunks: DocumentDiffHunk[] = [];
+  const separator = current.includes("\r\n") ? "\r\n" : "\n";
+  const mixedNewlines = /(?<!\r)\n/u.test(current) && current.includes("\r\n");
+  const addHunk = (
+    startA: number,
+    endA: number,
+    startB: number,
+    endB: number,
+  ) => {
+    if (current.length > 250_000 || disk.length > 250_000 || mixedNewlines)
+      return;
+    const replacement = [
+      ...a.slice(0, startA),
+      ...b.slice(startB, endB),
+      ...a.slice(endA),
+    ].join(separator);
+    let from = 0;
+    while (
+      from < current.length &&
+      from < replacement.length &&
+      current[from] === replacement[from]
+    )
+      from++;
+    let suffix = 0;
+    while (
+      suffix < current.length - from &&
+      suffix < replacement.length - from &&
+      current[current.length - 1 - suffix] ===
+        replacement[replacement.length - 1 - suffix]
+    )
+      suffix++;
+    if (from === current.length && from === replacement.length) return;
+    hunks.push({
+      from,
+      to: current.length - suffix,
+      insert: replacement.slice(from, replacement.length - suffix),
+      currentLine: startA + 1,
+      diskLine: startB + 1,
+      currentText: a.slice(startA, endA).join("\n"),
+      diskText: b.slice(startB, endB).join("\n"),
+    });
+  };
   const add = (
     kind: DocumentDiffRow["kind"],
     i: number | null,
@@ -70,8 +123,14 @@ export function compareDocumentText(
       }
     let i = 0,
       j = 0;
+    let startA = -1,
+      startB = -1;
     while (i < m || j < n) {
       if (i < m && j < n && a[prefix + i] === b[prefix + j]) {
+        if (startA !== -1) {
+          addHunk(prefix + startA, prefix + i, prefix + startB, prefix + j);
+          startA = startB = -1;
+        }
         add("equal", prefix + i, prefix + j, a[prefix + i]!);
         i += 1;
         j += 1;
@@ -79,13 +138,23 @@ export function compareDocumentText(
         i < m &&
         (j >= n || lengths[(i + 1) * width + j]! >= lengths[i * width + j + 1]!)
       ) {
+        if (startA === -1) {
+          startA = i;
+          startB = j;
+        }
         add("removed", prefix + i, null, a[prefix + i]!);
         i += 1;
       } else {
+        if (startA === -1) {
+          startA = i;
+          startB = j;
+        }
         add("added", null, prefix + j, b[prefix + j]!);
         j += 1;
       }
     }
+    if (startA !== -1)
+      addHunk(prefix + startA, prefix + i, prefix + startB, prefix + j);
   }
   for (let i = 0; i < Math.min(3, suffix); i += 1)
     add(
@@ -121,5 +190,6 @@ export function compareDocumentText(
       current.replaceAll("\r\n", "\n") === disk.replaceAll("\r\n", "\n"),
     simplified,
     truncated,
+    hunks: simplified || truncated ? [] : hunks,
   };
 }

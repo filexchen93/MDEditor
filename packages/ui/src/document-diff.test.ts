@@ -2,6 +2,49 @@ import { describe, expect, it } from "vitest";
 import { compareDocumentText } from "./document-diff.js";
 
 describe("document comparison", () => {
+  const apply = (
+    source: string,
+    hunk: { from: number; to: number; insert: string },
+  ) => source.slice(0, hunk.from) + hunk.insert + source.slice(hunk.to);
+  it("offers separate exact edits for distant changes while keeping local content", () => {
+    const current = "# 本地\n本地第一段\n相同\n本地第二段\n尾部";
+    const disk = "# 本地\n磁盘第一段\n相同\n磁盘第二段\n尾部";
+    const diff = compareDocumentText(current, disk);
+    expect(diff.hunks).toHaveLength(2);
+    expect(apply(current, diff.hunks[1]!)).toBe(
+      "# 本地\n本地第一段\n相同\n磁盘第二段\n尾部",
+    );
+    expect(apply(current, diff.hunks[0]!)).toBe(
+      "# 本地\n磁盘第一段\n相同\n本地第二段\n尾部",
+    );
+  });
+  it("applies insertion, deletion, empty documents and final newline edits exactly", () => {
+    for (const [current, disk] of [
+      ["a\n", "a"],
+      ["a", "a\n"],
+      ["", "中文🙂"],
+      ["中文🙂", ""],
+      ["a\nb\nc", "a\nc"],
+      ["a\nc", "a\nb\nc"],
+      ["\r\n", ""],
+      ["a\r\n旧\r\n", "a\n新\n"],
+    ]) {
+      const diff = compareDocumentText(current!, disk!);
+      expect(diff.hunks).toHaveLength(1);
+      expect(apply(current!, diff.hunks[0]!)).toBe(
+        current!.includes("\r\n") ? disk!.replaceAll("\n", "\r\n") : disk,
+      );
+    }
+  });
+  it("never exposes edits derived from excerpts, simplified output or mixed newlines", () => {
+    for (const [current, disk] of [
+      ["a".repeat(300_000), "b"],
+      ["a\n".repeat(400), "b\n".repeat(400)],
+      ["a\r\nb\nc", "a\r\n新\nc"],
+    ]) {
+      expect(compareDocumentText(current!, disk!).hunks).toEqual([]);
+    }
+  });
   it("compares Chinese additions and removals without interpreting HTML", () => {
     const diff = compareDocumentText(
       "# 中文\n旧内容\n尾部",

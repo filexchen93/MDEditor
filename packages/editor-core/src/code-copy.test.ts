@@ -5,6 +5,29 @@ import { codeTextAtRange } from "./code-copy.js";
 
 describe("code clipboard content", () => {
   it.each([
+    ["> ", "> "],
+    ["> > ", "> > "],
+    ["- ", "  "],
+    ["- > ", "  > "],
+    ["> 3. ", ">    "],
+    ["- - ", "    "],
+    ["> - [x] ", ">   "],
+  ])(
+    "keeps literal spaces and tabs in code after prose within %s",
+    (prefix, continuation) => {
+      const text = `${prefix}before\n${continuation.trimEnd()}\n${continuation}\`\`\`js\n${continuation}  const z = "> literal";\n${continuation}\tkeep\n${continuation}\`\`\`\n${continuation.trimEnd()}\n${continuation}after\n\nEnd`;
+      const state = createSourceEditorState({ text, mode: "hybrid" });
+      const range = collectProgressiveDecorations(state).find(
+        (spec) => spec.codeCopy?.block,
+      )?.codeCopy;
+      expect(range).toBeDefined();
+      expect(codeTextAtRange(state, range!.from, range!.to)).toBe(
+        '  const z = "> literal";\n\tkeep',
+      );
+      expect(state.doc.toString()).toBe(text);
+    },
+  );
+  it.each([
     ["正文 `npm run build`", "npm run build"],
     ["`` `name` ``", "`name`"],
     ["`<b>& 中文`", "<b>& 中文"],

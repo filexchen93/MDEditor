@@ -1,4 +1,4 @@
-import type { EditorState, SelectionRange } from "@codemirror/state";
+import type { EditorState, SelectionRange, Text } from "@codemirror/state";
 
 export interface TextStatistics {
   readonly words: number;
@@ -21,6 +21,18 @@ interface MutableStatistics {
   lines: number;
 }
 
+// Text and its children are immutable. Weak keys reuse completed numeric totals
+// for unchanged subtrees without retaining documents or editor states.
+const documentStatistics = new WeakMap<Text, TextStatistics>();
+const whitespacePattern = /\s/u;
+const wordCharacterPattern = /[\p{Letter}\p{Number}\p{Mark}]/u;
+const hanPattern = /\p{Script=Han}/u;
+const fragmentUnits = 16_384;
+
+interface StatisticsBudget {
+  startedAt: number;
+}
+
 function emptyStatistics(lines = 0): MutableStatistics {
   return { words: 0, characters: 0, nonWhitespaceCharacters: 0, lines };
 }
@@ -33,7 +45,7 @@ function countFragment(target: MutableStatistics, text: string): void {
   for (const character of normalized) {
     if (character === "\r" || character === "\n") continue;
     target.characters += 1;
-    if (!/\s/u.test(character)) target.nonWhitespaceCharacters += 1;
+    if (!whitespacePattern.test(character)) target.nonWhitespaceCharacters += 1;
   }
 }
 
@@ -70,28 +82,148 @@ function mergedSelectionRanges(
   return merged;
 }
 
-async function yieldIfNeeded(
-  startedAt: number,
+async function yieldStatistics(
   isCurrent: () => boolean,
 ): Promise<number | null> {
-  if (performance.now() - startedAt < 8) return startedAt;
   await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
   return isCurrent() ? performance.now() : null;
+}
+
+async function pauseStatistics(
+  budget: StatisticsBudget,
+  isCurrent: () => boolean,
+): Promise<boolean> {
+  const nextStartedAt = await yieldStatistics(isCurrent);
+  if (nextStartedAt === null) return false;
+  budget.startedAt = nextStartedAt;
+  return true;
+}
+
+async function countLongFragment(
+  target: MutableStatistics,
+  text: string,
+  budget: StatisticsBudget,
+  isCurrent: () => boolean,
+): Promise<boolean> {
+  // Let a queued edit cancel this work before normalization or a large scan.
+  if (!(await pauseStatistics(budget, isCurrent))) return false;
+  let from = 0;
+  let continuingWord = false;
+  while (from < text.length) {
+    let to = Math.min(from + fragmentUnits, text.length);
+    if (to < text.length) {
+      // ASCII has NFC_Quick_Check=Yes and combining class 0. A boundary BEFORE
+      // it is safe; arbitrary UTF-16, combining or Hangul boundaries are not.
+      let boundary = to;
+      while (boundary > from && text.charCodeAt(boundary) > 0x7f) boundary--;
+      if (boundary > from) to = boundary;
+      else {
+        let examined = 0;
+        while (to < text.length && text.charCodeAt(to) > 0x7f) {
+          to++;
+          if (++examined === fragmentUnits) {
+            examined = 0;
+            if (performance.now() - budget.startedAt >= 8) {
+              if (!(await pauseStatistics(budget, isCurrent))) return false;
+            }
+          }
+        }
+      }
+    }
+    const normalized = text.slice(from, to).normalize("NFC");
+    if (performance.now() - budget.startedAt >= 8) {
+      if (!(await pauseStatistics(budget, isCurrent))) return false;
+    }
+    let examined = 0;
+    for (const character of normalized) {
+      const code = character.charCodeAt(0);
+      const ascii = code < 0x80;
+      const han = code >= 0x4e00 && code <= 0x9fff;
+      // Avoid per-character Unicode regex calls for common assigned letter
+      // blocks. Other characters keep the original Unicode-property checks.
+      const letter =
+        !ascii &&
+        (han ||
+          (code >= 0xc0 && code <= 0xd6) ||
+          (code >= 0xd8 && code <= 0xf6) ||
+          (code >= 0xf8 && code <= 0xff) ||
+          (code >= 0xac00 && code <= 0xd7a3));
+      const wordCharacter = ascii
+        ? (code >= 0x30 && code <= 0x39) ||
+          (code >= 0x41 && code <= 0x5a) ||
+          (code >= 0x61 && code <= 0x7a)
+        : letter || wordCharacterPattern.test(character);
+      if (!continuingWord || !wordCharacter) {
+        continuingWord = false;
+        if (han || (!ascii && !letter && hanPattern.test(character)))
+          target.words++;
+        else if (wordCharacter) {
+          target.words++;
+          continuingWord = true;
+        }
+      }
+      if (character !== "\r" && character !== "\n") {
+        target.characters++;
+        const whitespace = ascii
+          ? code === 0x20 || (code >= 0x09 && code <= 0x0d)
+          : !letter && whitespacePattern.test(character);
+        if (!whitespace) target.nonWhitespaceCharacters++;
+      }
+      if (++examined === 2048) {
+        examined = 0;
+        if (performance.now() - budget.startedAt >= 8) {
+          if (!(await pauseStatistics(budget, isCurrent))) return false;
+        }
+      }
+    }
+    from = to;
+  }
+  return isCurrent();
 }
 
 async function countDocument(
   state: EditorState,
   isCurrent: () => boolean,
 ): Promise<TextStatistics | null> {
-  const result = emptyStatistics(state.doc.lines);
-  let startedAt = performance.now();
-  for (let lineNumber = 1; lineNumber <= state.doc.lines; lineNumber += 1) {
-    countFragment(result, state.doc.line(lineNumber).text);
-    const nextStartedAt = await yieldIfNeeded(startedAt, isCurrent);
-    if (nextStartedAt === null) return null;
-    startedAt = nextStartedAt;
+  const budget = { startedAt: performance.now() };
+
+  async function countText(text: Text): Promise<TextStatistics | null> {
+    const cached = documentStatistics.get(text);
+    if (cached) return cached;
+    const result = emptyStatistics(text.lines);
+    if (text.children) {
+      // Text children are separated by line breaks, so their independent word
+      // and character totals add without crossing a token or NFC boundary.
+      for (const child of text.children) {
+        const statistics =
+          documentStatistics.get(child) ?? (await countText(child));
+        if (statistics === null) return null;
+        result.words += statistics.words;
+        result.characters += statistics.characters;
+        result.nonWhitespaceCharacters += statistics.nonWhitespaceCharacters;
+      }
+    } else {
+      const lines = text.iterLines();
+      for (; !lines.next().done;) {
+        if (lines.value.length > fragmentUnits) {
+          if (
+            !(await countLongFragment(result, lines.value, budget, isCurrent))
+          )
+            return null;
+        } else countFragment(result, lines.value);
+        // Share one slice budget across the tree, not one per leaf.
+        if (performance.now() - budget.startedAt >= 8) {
+          if (!(await pauseStatistics(budget, isCurrent))) return null;
+        }
+      }
+    }
+    if (!isCurrent()) return null;
+    const completed = finishStatistics(result);
+    documentStatistics.set(text, completed);
+    return completed;
   }
-  return finishStatistics(result);
+
+  return countText(state.doc);
 }
 
 async function countSelections(
@@ -101,22 +233,27 @@ async function countSelections(
   const ranges = mergedSelectionRanges(state.selection.ranges);
   if (ranges.length === 0) return undefined;
   const result = emptyStatistics();
-  let startedAt = performance.now();
+  const budget = { startedAt: performance.now() };
   for (const range of ranges) {
-    let line = state.doc.lineAt(range.from);
+    const firstLine = state.doc.lineAt(range.from);
     const finalLine = state.doc.lineAt(
       Math.max(range.from, range.to - 1),
     ).number;
-    while (line.number <= finalLine) {
-      const from = Math.max(range.from, line.from);
-      const to = Math.min(range.to, line.to);
-      countFragment(result, state.sliceDoc(from, to));
+    const lines = state.doc.iterLines(firstLine.number, finalLine + 1);
+    let lineFrom = firstLine.from;
+    for (; !lines.next().done;) {
+      const from = Math.max(0, range.from - lineFrom);
+      const to = Math.min(lines.value.length, range.to - lineFrom);
+      const fragment = lines.value.slice(from, to);
+      if (fragment.length > fragmentUnits) {
+        if (!(await countLongFragment(result, fragment, budget, isCurrent)))
+          return null;
+      } else countFragment(result, fragment);
       result.lines += 1;
-      const nextStartedAt = await yieldIfNeeded(startedAt, isCurrent);
-      if (nextStartedAt === null) return null;
-      startedAt = nextStartedAt;
-      if (line.number === state.doc.lines) break;
-      line = state.doc.line(line.number + 1);
+      lineFrom += lines.value.length + 1;
+      if (performance.now() - budget.startedAt >= 8) {
+        if (!(await pauseStatistics(budget, isCurrent))) return null;
+      }
     }
   }
   return finishStatistics(result);
@@ -127,9 +264,13 @@ export async function calculateEditorStatistics(
   state: EditorState,
   isCurrent: () => boolean = () => true,
 ): Promise<DocumentStatistics | null> {
-  const document = await countDocument(state, isCurrent);
+  if (!isCurrent()) return null;
+  const document =
+    documentStatistics.get(state.doc) ??
+    (await countDocument(state, isCurrent));
   if (document === null) return null;
+  if (!isCurrent()) return null;
   const selection = await countSelections(state, isCurrent);
   if (selection === null || !isCurrent()) return null;
-  return { document, selection: selection ?? null };
+  return { document: { ...document }, selection: selection ?? null };
 }

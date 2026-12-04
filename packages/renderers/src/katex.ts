@@ -34,11 +34,28 @@ export function renderKatex({
   container,
   source,
   signal,
+  displayMode = true,
 }: ComplexRenderContext): void {
   if (signal.aborted) return;
-  katex.render(source, container, {
+  const options = {
     ...katexSafetyOptions,
-    displayMode: true,
-    output: "htmlAndMathml",
-  });
+    displayMode,
+    output: "htmlAndMathml" as const,
+  };
+  // Parse only KaTeX-generated markup with trust:false. A fragment avoids
+  // thousands of individual MathML appendChild calls for long formulas.
+  const markup = katex.renderToString(source, options);
+  // HTML parsing normalizes CR and replaces NUL/unpaired surrogates. Inspect
+  // generated output: ASCII commands such as \char can produce these values.
+  if (
+    markup.includes("\r") ||
+    markup.includes("\0") ||
+    /[\uD800-\uDFFF]/u.test(markup)
+  ) {
+    katex.render(source, container, options);
+    return;
+  }
+  const template = container.ownerDocument.createElement("template");
+  template.innerHTML = markup;
+  container.replaceChildren(template.content);
 }

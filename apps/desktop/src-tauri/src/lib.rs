@@ -1,5 +1,16 @@
 mod application_session;
+mod byte_transport;
+#[cfg(windows)]
+mod clipboard_access;
+mod closed_documents;
+mod document_metadata;
+mod docx_export;
+mod docx_image_layout;
+mod docx_note_images;
+mod docx_reference;
 mod file_io;
+mod html_image;
+mod pdf_export;
 mod workspace_io;
 
 use std::{
@@ -8,7 +19,6 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -23,30 +33,35 @@ use tauri_plugin_dialog::DialogExt;
 use notify::RecommendedWatcher;
 
 use crate::application_session::{ApplicationSession, DocumentPosition};
+use crate::closed_documents::ClosedDocumentHistory;
+use crate::document_metadata::DocumentExportMetadata;
+use crate::docx_export::{convert_html_to_docx_at, detect_pandoc_at, PandocStatus};
+use crate::docx_reference::DocxReferenceTemplate;
 use crate::file_io::{
     atomic_save, move_file_exclusive, prepare_document_rename, read_document,
     read_document_with_limit, SaveError,
 };
 use crate::workspace_io::{
-    consolidate_workspace_images as consolidate_workspace_images_on_disk,
-    copy_workspace_entry as copy_workspace_entry_on_disk, copy_workspace_image_and_rewrite,
+    consolidate_workspace_images_with_open_links,
+    copy_workspace_entry as copy_workspace_entry_on_disk, copy_workspace_image_with_open_links,
     create_workspace_directory as create_workspace_directory_entry,
     create_workspace_document as create_workspace_document_entry, enumerate_workspace,
     import_workspace_image as import_workspace_image_on_disk,
     import_workspace_image_bytes as import_workspace_image_bytes_on_disk,
     inspect_workspace_image_references as inspect_workspace_image_references_on_disk,
     inspect_workspace_images as inspect_workspace_images_on_disk,
-    move_workspace_document_and_rewrite, move_workspace_entry as move_workspace_entry_on_disk,
-    move_workspace_image_and_rewrite,
+    move_workspace_document_with_open_links, move_workspace_entry as move_workspace_entry_on_disk,
+    move_workspace_image_with_open_links,
     preview_workspace_document_move as preview_workspace_document_move_on_disk,
     preview_workspace_image_consolidation as preview_workspace_image_consolidation_on_disk,
     preview_workspace_image_move as preview_workspace_image_move_on_disk,
-    rename_workspace_document_and_rewrite, resolve_workspace_document_link,
+    rename_workspace_document_with_open_links, resolve_workspace_document_link,
     resolve_workspace_entry, resolve_workspace_file, resolve_workspace_image_link,
-    search_workspace, validate_workspace_document, watch_workspace, WorkspaceDocumentMovePreview,
-    WorkspaceEntry, WorkspaceImageConsolidationPreview, WorkspaceImageInspection,
-    WorkspaceImageMovePreview, WorkspaceImageReference, WorkspaceImageReferenceInspection,
-    WorkspaceSearchCompletion, WorkspaceSearchMatch, WorkspaceSearchOptions, MAX_WORKSPACE_ENTRIES,
+    search_workspace, validate_workspace_document, watch_workspace, ImageAssetDirectory,
+    WorkspaceDocumentLink, WorkspaceDocumentMovePreview, WorkspaceEntry,
+    WorkspaceImageConsolidationPreview, WorkspaceImageInspection, WorkspaceImageMovePreview,
+    WorkspaceImageReference, WorkspaceImageReferenceInspection, WorkspaceSearchCompletion,
+    WorkspaceSearchMatch, WorkspaceSearchOptions, MAX_WORKSPACE_ENTRIES,
     MAX_WORKSPACE_IMAGE_PREVIEW_BYTES,
 };
 
@@ -54,10 +69,10 @@ const RECOVERY_DIRECTORY: &str = "recovery";
 const RECOVERY_FILE: &str = "active.json";
 const STATE_DIRECTORY: &str = "state";
 const RECENT_FILE: &str = "recent.json";
+const RECENT_WORKSPACE_FILE: &str = "recent-workspaces.json";
 const RECENT_LIMIT: usize = 10;
-const PANDOC_INSTALL_URL: &str = "https://pandoc.org/installing.html";
-const MAXIMUM_PANDOC_HTML_BYTES: usize = 160 * 1024 * 1024;
-const MAXIMUM_DOCX_BYTES: usize = 256 * 1024 * 1024;
+#[derive(Default)]
+struct DocxReferences(Mutex<()>);
 
 #[derive(Default)]
 struct AuthorizedPaths(Mutex<HashSet<PathBuf>>);
@@ -80,6 +95,7 @@ struct ActiveWorkspaceSearches(Mutex<HashMap<String, (PathBuf, Arc<AtomicBool>)>
 #[serde(rename_all = "camelCase")]
 struct OpenDocumentResponse {
     path: String,
+    #[serde(with = "byte_transport")]
     bytes: Vec<u8>,
     disk_fingerprint: String,
 }
@@ -95,6 +111,7 @@ enum ExternalDocumentEvent {
 #[serde(rename_all = "camelCase")]
 struct SaveDocumentRequest {
     path: String,
+    #[serde(with = "byte_transport")]
     bytes: Vec<u8>,
     expected_fingerprint: String,
 }
@@ -102,6 +119,7 @@ struct SaveDocumentRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SaveDocumentAsRequest {
+    #[serde(with = "byte_transport")]
     bytes: Vec<u8>,
     suggested_name: String,
     protected_path: Option<String>,
@@ -147,18 +165,76 @@ struct RenameDocumentRequest {
     expected_fingerprint: String,
     workspace_root: Option<String>,
     expected_link_preview: Option<WorkspaceDocumentMovePreview>,
+    #[serde(default)]
+    open_document_fingerprints: HashMap<String, String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RenamedDocumentResponse {
+    path: String,
+    disk_fingerprint: String,
+    open_updates: Vec<workspace_io::OpenDocumentLinkUpdate>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceLinkMoveResponse {
+    changed_documents: Vec<String>,
+    open_updates: Vec<workspace_io::OpenDocumentLinkUpdate>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceDocumentLinkMoveRequest {
+    root: String,
+    source_relative_path: String,
+    destination_relative_path: String,
+    expected_preview: WorkspaceDocumentMovePreview,
+    open_document_fingerprints: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceImageLinkRequest {
+    root: String,
+    source_relative_path: String,
+    destination_relative_path: String,
+    expected_preview: WorkspaceImageMovePreview,
+    open_document_fingerprints: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceImageConsolidationRequest {
+    root: String,
+    destination_relative_path: String,
+    expected_preview: WorkspaceImageConsolidationPreview,
+    open_document_fingerprints: HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExportHtmlRequest {
+    #[serde(with = "byte_transport")]
     bytes: Vec<u8>,
     suggested_name: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ExportPdfRequest {
+    #[serde(with = "byte_transport")]
+    bytes: Vec<u8>,
+    suggested_name: String,
+    #[serde(default)]
+    metadata: Option<DocumentExportMetadata>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ExportImageRequest {
+    #[serde(with = "byte_transport")]
     bytes: Vec<u8>,
     suggested_name: String,
 }
@@ -166,16 +242,28 @@ struct ExportImageRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExportDocxRequest {
+    #[serde(with = "byte_transport")]
     bytes: Vec<u8>,
     suggested_name: String,
+    #[serde(default)]
+    reference_template_id: Option<String>,
+    #[serde(default)]
+    metadata: Option<DocumentExportMetadata>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportDocxReferenceRequest {
+    #[serde(with = "byte_transport")]
+    bytes: Vec<u8>,
+    file_name: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PandocStatus {
-    available: bool,
-    version: Option<String>,
-    install_url: String,
+struct ExportDocxResponse {
+    path: String,
+    warnings: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -194,11 +282,16 @@ struct OpenWorkspaceResponse {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OpenWorkspaceLinkResponse {
-    document: OpenDocumentResponse,
-    relative_path: String,
-    fragment: Option<String>,
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum OpenWorkspaceLinkResponse {
+    Opened {
+        document: OpenDocumentResponse,
+        relative_path: String,
+        fragment: Option<String>,
+    },
+    Missing {
+        missing_relative_path: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -333,45 +426,72 @@ mod test_data_override_tests {
     }
 }
 
-fn read_recent_documents(app: &AppHandle) -> Result<Vec<String>, String> {
-    let path = app_data_file(app, STATE_DIRECTORY, RECENT_FILE)?;
+fn read_recent_paths(path: &Path, kind: &str) -> Result<Vec<String>, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("读取最近文件失败：{error}")),
+        Err(error) => return Err(format!("读取最近{kind}失败：{error}")),
     };
 
     serde_json::from_slice::<Vec<String>>(&bytes)
         .map(|paths| paths.into_iter().take(RECENT_LIMIT).collect())
-        .map_err(|error| format!("最近文件记录无效：{error}"))
+        .map_err(|error| format!("最近{kind}记录无效：{error}"))
+}
+
+fn write_recent_paths(state_path: &Path, kind: &str, recent: &[String]) -> Result<(), String> {
+    let parent = state_path
+        .parent()
+        .ok_or_else(|| format!("最近{kind}记录路径缺少父目录"))?;
+    fs::create_dir_all(parent).map_err(|error| format!("创建状态目录失败：{error}"))?;
+    let bytes =
+        serde_json::to_vec(recent).map_err(|error| format!("序列化最近{kind}失败：{error}"))?;
+    let expected_fingerprint = match read_document(state_path) {
+        Ok((_, fingerprint)) => Some(fingerprint),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("检查最近{kind}记录失败：{error}")),
+    };
+
+    atomic_save(state_path, &bytes, expected_fingerprint.as_deref())
+        .map(|_| ())
+        .map_err(|error| format!("写入最近{kind}失败：{error}"))
+}
+
+fn read_recent_documents(app: &AppHandle) -> Result<Vec<String>, String> {
+    read_recent_paths(&app_data_file(app, STATE_DIRECTORY, RECENT_FILE)?, "文件")
 }
 
 fn write_recent_documents(app: &AppHandle, recent: &[String]) -> Result<(), String> {
-    let state_path = app_data_file(app, STATE_DIRECTORY, RECENT_FILE)?;
-    let parent = state_path
-        .parent()
-        .ok_or_else(|| "最近文件记录路径缺少父目录".to_owned())?;
-    fs::create_dir_all(parent).map_err(|error| format!("创建状态目录失败：{error}"))?;
-    let bytes =
-        serde_json::to_vec(&recent).map_err(|error| format!("序列化最近文件失败：{error}"))?;
-    let expected_fingerprint = match read_document(&state_path) {
-        Ok((_, fingerprint)) => Some(fingerprint),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("检查最近文件记录失败：{error}")),
-    };
-
-    atomic_save(&state_path, &bytes, expected_fingerprint.as_deref())
-        .map(|_| ())
-        .map_err(|error| format!("写入最近文件失败：{error}"))
+    write_recent_paths(
+        &app_data_file(app, STATE_DIRECTORY, RECENT_FILE)?,
+        "文件",
+        recent,
+    )
 }
 
-fn remember_recent_document(app: &AppHandle, path: &Path) -> Result<(), String> {
+fn remember_recent_path(
+    app: &AppHandle,
+    file: &str,
+    kind: &str,
+    path: &Path,
+) -> Result<(), String> {
+    let history = app_data_file(app, STATE_DIRECTORY, file)?;
     let displayed = display_path(path);
-    let mut recent = read_recent_documents(app).unwrap_or_default();
+    let mut recent = read_recent_paths(&history, kind).unwrap_or_default();
     recent.retain(|candidate| candidate != &displayed);
     recent.insert(0, displayed);
     recent.truncate(RECENT_LIMIT);
-    write_recent_documents(app, &recent)
+    write_recent_paths(&history, kind, &recent)
+}
+
+fn remember_recent_document(app: &AppHandle, path: &Path) -> Result<(), String> {
+    remember_recent_path(app, RECENT_FILE, "文件", path)
+}
+
+fn read_recent_workspaces(app: &AppHandle) -> Result<Vec<String>, String> {
+    read_recent_paths(
+        &app_data_file(app, STATE_DIRECTORY, RECENT_WORKSPACE_FILE)?,
+        "文件夹",
+    )
 }
 
 fn relocate_recent_documents(app: &AppHandle, source: &Path, destination: &Path) {
@@ -610,7 +730,82 @@ async fn open_startup_documents(
         .collect())
 }
 
-fn pick_workspace_path(app: &AppHandle) -> Result<Option<PathBuf>, String> {
+fn workspace_picker_directory(
+    root: &str,
+    current_root: bool,
+    recent: &[String],
+) -> Option<PathBuf> {
+    if !current_root && !recent.iter().any(|candidate| candidate == root) {
+        return None;
+    }
+    let path = Path::new(root);
+    if !path.is_absolute() || !path.is_dir() {
+        return None;
+    }
+    // The Windows dialog handles verbatim drive paths itself, but UNC hints
+    // need their network prefix restored before passing them to the shell.
+    #[cfg(windows)]
+    if let Some(network_path) = root.strip_prefix(r"\\?\UNC\") {
+        return Some(PathBuf::from(format!(r"\\{network_path}")));
+    }
+    Some(path.to_path_buf())
+}
+
+#[cfg(test)]
+mod recent_workspace_tests {
+    use super::{
+        display_path, read_recent_paths, workspace_picker_directory, write_recent_paths,
+        RECENT_LIMIT,
+    };
+    use std::fs;
+
+    #[test]
+    fn directory_hint_accepts_current_or_recent_existing_folders() {
+        let directory = tempfile::tempdir().expect("workspace fixture");
+        let root = display_path(directory.path());
+        let file = directory.path().join("file.md");
+        fs::write(&file, b"# Fixture").expect("workspace file");
+        let missing = display_path(&directory.path().join("missing"));
+        let recent = vec![root.clone(), display_path(&file), missing.clone()];
+        assert_eq!(
+            workspace_picker_directory(&root, false, &recent).as_deref(),
+            Some(directory.path())
+        );
+        assert_eq!(
+            workspace_picker_directory(&root, true, &[]).as_deref(),
+            Some(directory.path())
+        );
+        assert_eq!(workspace_picker_directory(&root, false, &[]), None);
+        assert_eq!(
+            workspace_picker_directory(&display_path(&file), false, &recent),
+            None
+        );
+        assert_eq!(workspace_picker_directory(&missing, false, &recent), None);
+        assert_eq!(workspace_picker_directory("relative", true, &[]), None);
+    }
+
+    #[test]
+    fn recent_folder_history_round_trips_and_reads_at_most_the_limit() {
+        let directory = tempfile::tempdir().expect("history fixture");
+        let history = directory.path().join("state").join("recent-folders.json");
+        assert!(read_recent_paths(&history, "文件夹").unwrap().is_empty());
+        let roots = (0..=RECENT_LIMIT)
+            .map(|index| display_path(&directory.path().join(format!("资料 {index}"))))
+            .collect::<Vec<_>>();
+        write_recent_paths(&history, "文件夹", &roots).unwrap();
+        assert_eq!(
+            read_recent_paths(&history, "文件夹").unwrap(),
+            roots[..RECENT_LIMIT]
+        );
+        write_recent_paths(&history, "文件夹", &roots[1..3]).unwrap();
+        assert_eq!(read_recent_paths(&history, "文件夹").unwrap(), roots[1..3]);
+    }
+}
+
+fn pick_workspace_path(
+    app: &AppHandle,
+    initial_directory: Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
     // Native WebDriver cannot operate the OS folder picker. This override is
     // absent from normal builds; the selected path still passes the same
     // canonicalization and authorization checks as a picker result.
@@ -619,8 +814,12 @@ fn pick_workspace_path(app: &AppHandle) -> Result<Option<PathBuf>, String> {
         return Ok(Some(PathBuf::from(path)));
     }
 
-    app.dialog()
-        .file()
+    let dialog = app.dialog().file();
+    let dialog = match initial_directory {
+        Some(path) => dialog.set_directory(path),
+        None => dialog,
+    };
+    dialog
         .blocking_pick_folder()
         .map(|selected| {
             selected
@@ -656,8 +855,19 @@ async fn open_workspace(
     authorized_roots: State<'_, AuthorizedRoots>,
     active_watcher: State<'_, ActiveWorkspaceWatcher>,
     active_searches: State<'_, ActiveWorkspaceSearches>,
+    initial_root: Option<String>,
 ) -> Result<Option<OpenWorkspaceResponse>, String> {
-    let selected = pick_workspace_path(&app)?;
+    let initial_directory = if let Some(root) = initial_root {
+        let current = is_authorized_root(&authorized_roots, Path::new(&root))?;
+        workspace_picker_directory(
+            &root,
+            current,
+            &read_recent_workspaces(&app).unwrap_or_default(),
+        )
+    } else {
+        None
+    };
+    let selected = pick_workspace_path(&app, initial_directory)?;
     let Some(selected) = selected else {
         return Ok(None);
     };
@@ -666,7 +876,7 @@ async fn open_workspace(
         return Err("选择的工作区不是文件夹".to_owned());
     }
     let response = workspace_response(&root)?;
-    let watcher = create_workspace_watcher(app, &root)?;
+    let watcher = create_workspace_watcher(app.clone(), &root)?;
     cancel_workspace_searches(&active_searches, None)?;
     let mut roots = authorized_roots
         .0
@@ -677,8 +887,9 @@ async fn open_workspace(
         .lock()
         .map_err(|_| "工作区监听状态不可用".to_owned())?;
     roots.clear();
-    roots.insert(root);
+    roots.insert(root.clone());
     *active_watcher = Some(watcher);
+    let _ = remember_recent_path(&app, RECENT_WORKSPACE_FILE, "文件夹", &root);
     Ok(Some(response))
 }
 
@@ -721,6 +932,37 @@ async fn close_workspace(
     Ok(())
 }
 
+fn authorized_workspace_document_path(
+    authorized_roots: &State<'_, AuthorizedRoots>,
+    root: &str,
+    relative_path: &str,
+) -> Result<PathBuf, String> {
+    let root = normalize_existing_path(Path::new(root))?;
+    if !is_authorized_root(authorized_roots, &root)? {
+        return Err("拒绝访问未经文件夹选择器授权的工作区".to_owned());
+    }
+    let path = resolve_workspace_file(&root, relative_path)?;
+    validate_workspace_document(&path)?;
+    Ok(path)
+}
+
+#[tauri::command]
+async fn read_workspace_document(
+    authorized_roots: State<'_, AuthorizedRoots>,
+    root: String,
+    relative_path: String,
+) -> Result<OpenDocumentResponse, String> {
+    let path = authorized_workspace_document_path(&authorized_roots, &root, &relative_path)?;
+    let (bytes, disk_fingerprint) =
+        read_document_with_limit(&path, workspace_io::MAX_WORKSPACE_DOCUMENT_BYTES)
+            .map_err(|error| format!("读取工作区文件失败：{error}"))?;
+    Ok(OpenDocumentResponse {
+        path: display_path(&path),
+        bytes,
+        disk_fingerprint,
+    })
+}
+
 #[tauri::command]
 async fn open_workspace_document(
     app: AppHandle,
@@ -729,12 +971,7 @@ async fn open_workspace_document(
     root: String,
     relative_path: String,
 ) -> Result<OpenDocumentResponse, String> {
-    let root = normalize_existing_path(Path::new(&root))?;
-    if !is_authorized_root(&authorized_roots, &root)? {
-        return Err("拒绝访问未经文件夹选择器授权的工作区".to_owned());
-    }
-    let path = resolve_workspace_file(&root, &relative_path)?;
-    validate_workspace_document(&path)?;
+    let path = authorized_workspace_document_path(&authorized_roots, &root, &relative_path)?;
     let (bytes, disk_fingerprint) =
         read_document(&path).map_err(|error| format!("读取工作区文件失败：{error}"))?;
     authorize(&authorized_paths, path.clone())?;
@@ -760,12 +997,23 @@ async fn open_workspace_link(
         return Err("拒绝访问未经文件夹选择器授权的工作区链接".to_owned());
     }
     let (path, relative_path, fragment) =
-        resolve_workspace_document_link(&root, &source_relative_path, &target)?;
+        match resolve_workspace_document_link(&root, &source_relative_path, &target)? {
+            WorkspaceDocumentLink::Existing {
+                path,
+                relative_path,
+                fragment,
+            } => (path, relative_path, fragment),
+            WorkspaceDocumentLink::Missing { relative_path } => {
+                return Ok(OpenWorkspaceLinkResponse::Missing {
+                    missing_relative_path: relative_path,
+                });
+            }
+        };
     let (bytes, disk_fingerprint) =
         read_document(&path).map_err(|error| format!("读取链接文档失败：{error}"))?;
     authorize(&authorized_paths, path.clone())?;
     let _ = remember_recent_document(&app, &path);
-    Ok(OpenWorkspaceLinkResponse {
+    Ok(OpenWorkspaceLinkResponse::Opened {
         document: OpenDocumentResponse {
             path: display_path(&path),
             bytes,
@@ -782,6 +1030,7 @@ async fn import_workspace_image(
     authorized_roots: State<'_, AuthorizedRoots>,
     root: String,
     source_relative_path: String,
+    asset_directory: Option<ImageAssetDirectory>,
 ) -> Result<Option<ImportedWorkspaceImageResponse>, String> {
     let root = normalize_existing_path(Path::new(&root))?;
     if !is_authorized_root(&authorized_roots, &root)? {
@@ -791,8 +1040,12 @@ async fn import_workspace_image(
     let Some(selected) = selected else {
         return Ok(None);
     };
-    let (relative_path, markdown_path, suggested_alt) =
-        import_workspace_image_on_disk(&root, &source_relative_path, &selected)?;
+    let (relative_path, markdown_path, suggested_alt) = import_workspace_image_on_disk(
+        &root,
+        &source_relative_path,
+        &selected,
+        asset_directory.unwrap_or_default(),
+    )?;
     Ok(Some(ImportedWorkspaceImageResponse {
         relative_path,
         markdown_path,
@@ -806,14 +1059,21 @@ async fn import_workspace_image_data(
     root: String,
     source_relative_path: String,
     file_name: String,
-    bytes: Vec<u8>,
+    bytes: String,
+    asset_directory: Option<ImageAssetDirectory>,
 ) -> Result<ImportedWorkspaceImageResponse, String> {
     let root = normalize_existing_path(Path::new(&root))?;
     if !is_authorized_root(&authorized_roots, &root)? {
         return Err("拒绝向未经文件夹选择器授权的工作区导入图片数据".to_owned());
     }
-    let (relative_path, markdown_path, suggested_alt) =
-        import_workspace_image_bytes_on_disk(&root, &source_relative_path, &file_name, &bytes)?;
+    let bytes = byte_transport::decode(&bytes)?;
+    let (relative_path, markdown_path, suggested_alt) = import_workspace_image_bytes_on_disk(
+        &root,
+        &source_relative_path,
+        &file_name,
+        &bytes,
+        asset_directory.unwrap_or_default(),
+    )?;
     Ok(ImportedWorkspaceImageResponse {
         relative_path,
         markdown_path,
@@ -851,6 +1111,7 @@ async fn import_document_image(
     app: AppHandle,
     authorized_paths: State<'_, AuthorizedPaths>,
     document_path: String,
+    asset_directory: Option<ImageAssetDirectory>,
 ) -> Result<Option<ImportedWorkspaceImageResponse>, String> {
     let (root, source_relative_path) =
         authorized_image_document(&authorized_paths, &document_path)?;
@@ -858,8 +1119,12 @@ async fn import_document_image(
     let Some(selected) = selected else {
         return Ok(None);
     };
-    let (relative_path, markdown_path, suggested_alt) =
-        import_workspace_image_on_disk(&root, &source_relative_path, &selected)?;
+    let (relative_path, markdown_path, suggested_alt) = import_workspace_image_on_disk(
+        &root,
+        &source_relative_path,
+        &selected,
+        asset_directory.unwrap_or_default(),
+    )?;
     Ok(Some(ImportedWorkspaceImageResponse {
         relative_path,
         markdown_path,
@@ -872,12 +1137,19 @@ async fn import_document_image_data(
     authorized_paths: State<'_, AuthorizedPaths>,
     document_path: String,
     file_name: String,
-    bytes: Vec<u8>,
+    bytes: String,
+    asset_directory: Option<ImageAssetDirectory>,
 ) -> Result<ImportedWorkspaceImageResponse, String> {
     let (root, source_relative_path) =
         authorized_image_document(&authorized_paths, &document_path)?;
-    let (relative_path, markdown_path, suggested_alt) =
-        import_workspace_image_bytes_on_disk(&root, &source_relative_path, &file_name, &bytes)?;
+    let bytes = byte_transport::decode(&bytes)?;
+    let (relative_path, markdown_path, suggested_alt) = import_workspace_image_bytes_on_disk(
+        &root,
+        &source_relative_path,
+        &file_name,
+        &bytes,
+        asset_directory.unwrap_or_default(),
+    )?;
     Ok(ImportedWorkspaceImageResponse {
         relative_path,
         markdown_path,
@@ -888,12 +1160,33 @@ async fn import_document_image_data(
 #[tauri::command]
 async fn import_dropped_document_image(
     authorized_paths: State<'_, AuthorizedPaths>,
+    authorized_roots: State<'_, AuthorizedRoots>,
     dropped_images: State<'_, DroppedImages>,
     document_path: String,
     dropped_path: String,
+    asset_directory: Option<ImageAssetDirectory>,
+    workspace_root: Option<String>,
 ) -> Result<ImportedWorkspaceImageResponse, String> {
-    let (root, source_relative_path) =
+    let (mut root, mut source_relative_path) =
         authorized_image_document(&authorized_paths, &document_path)?;
+    if let Some(workspace_root) = workspace_root {
+        let document = root.join(&source_relative_path);
+        let workspace_root = normalize_existing_path(Path::new(&workspace_root))?;
+        if !is_authorized_root(&authorized_roots, &workspace_root)? {
+            return Err("拒绝向未经文件夹选择器授权的工作区导入拖放图片".to_owned());
+        }
+        let relative = document
+            .strip_prefix(&workspace_root)
+            .map_err(|_| "图片所属文档不在授权工作区内".to_owned())?
+            .to_str()
+            .ok_or("文档路径不是有效 Unicode")?
+            .replace('\\', "/");
+        if resolve_workspace_file(&workspace_root, &relative)? != document {
+            return Err("图片所属文档路径已变化".to_owned());
+        }
+        root = workspace_root;
+        source_relative_path = relative;
+    }
     let selected = normalize_existing_path(Path::new(&dropped_path))?;
     if !dropped_images
         .0
@@ -903,8 +1196,12 @@ async fn import_dropped_document_image(
     {
         return Err("图片未经系统拖放授权".to_owned());
     }
-    let (relative_path, markdown_path, suggested_alt) =
-        import_workspace_image_on_disk(&root, &source_relative_path, &selected)?;
+    let (relative_path, markdown_path, suggested_alt) = import_workspace_image_on_disk(
+        &root,
+        &source_relative_path,
+        &selected,
+        asset_directory.unwrap_or_default(),
+    )?;
     Ok(ImportedWorkspaceImageResponse {
         relative_path,
         markdown_path,
@@ -1030,48 +1327,60 @@ async fn preview_workspace_image_move(
 async fn move_workspace_image_with_references(
     authorized_paths: State<'_, AuthorizedPaths>,
     authorized_roots: State<'_, AuthorizedRoots>,
-    root: String,
-    source_relative_path: String,
-    destination_relative_path: String,
-) -> Result<Vec<String>, String> {
-    let root = normalize_existing_path(Path::new(&root))?;
+    request: WorkspaceImageLinkRequest,
+) -> Result<WorkspaceLinkMoveResponse, String> {
+    let root = normalize_existing_path(Path::new(&request.root))?;
     if !is_authorized_root(&authorized_roots, &root)? {
-        return Err("拒绝在未经文件夹选择器授权的工作区中移动图片".to_owned());
+        return Err("拒绝在未经文件夹选择器授权的工作区中整理图片".to_owned());
     }
     let paths = authorized_paths
         .0
         .lock()
         .map_err(|_| "文件授权状态不可用".to_owned())?;
-    move_workspace_image_and_rewrite(
+    let approved =
+        approved_open_link_fingerprints(&root, &paths, request.open_document_fingerprints)?;
+    let result = move_workspace_image_with_open_links(
         &root,
-        &source_relative_path,
-        &destination_relative_path,
+        &request.source_relative_path,
+        &request.destination_relative_path,
+        &request.expected_preview,
+        &approved,
         |document| paths.contains(document),
-    )
+    )?;
+    Ok(WorkspaceLinkMoveResponse {
+        changed_documents: result.changed_documents,
+        open_updates: result.open_updates,
+    })
 }
 
 #[tauri::command]
 async fn copy_workspace_image_with_references(
     authorized_paths: State<'_, AuthorizedPaths>,
     authorized_roots: State<'_, AuthorizedRoots>,
-    root: String,
-    source_relative_path: String,
-    destination_relative_path: String,
-) -> Result<Vec<String>, String> {
-    let root = normalize_existing_path(Path::new(&root))?;
+    request: WorkspaceImageLinkRequest,
+) -> Result<WorkspaceLinkMoveResponse, String> {
+    let root = normalize_existing_path(Path::new(&request.root))?;
     if !is_authorized_root(&authorized_roots, &root)? {
-        return Err("拒绝在未经文件夹选择器授权的工作区中复制图片并切换引用".to_owned());
+        return Err("拒绝在未经文件夹选择器授权的工作区中整理图片".to_owned());
     }
     let paths = authorized_paths
         .0
         .lock()
         .map_err(|_| "文件授权状态不可用".to_owned())?;
-    copy_workspace_image_and_rewrite(
+    let approved =
+        approved_open_link_fingerprints(&root, &paths, request.open_document_fingerprints)?;
+    let result = copy_workspace_image_with_open_links(
         &root,
-        &source_relative_path,
-        &destination_relative_path,
+        &request.source_relative_path,
+        &request.destination_relative_path,
+        &request.expected_preview,
+        &approved,
         |document| paths.contains(document),
-    )
+    )?;
+    Ok(WorkspaceLinkMoveResponse {
+        changed_documents: result.changed_documents,
+        open_updates: result.open_updates,
+    })
 }
 
 #[tauri::command]
@@ -1091,11 +1400,9 @@ async fn preview_workspace_image_consolidation(
 async fn consolidate_workspace_images(
     authorized_paths: State<'_, AuthorizedPaths>,
     authorized_roots: State<'_, AuthorizedRoots>,
-    root: String,
-    destination_relative_path: String,
-    expected_preview: WorkspaceImageConsolidationPreview,
-) -> Result<Vec<String>, String> {
-    let root = normalize_existing_path(Path::new(&root))?;
+    request: WorkspaceImageConsolidationRequest,
+) -> Result<WorkspaceLinkMoveResponse, String> {
+    let root = normalize_existing_path(Path::new(&request.root))?;
     if !is_authorized_root(&authorized_roots, &root)? {
         return Err("拒绝在未经文件夹选择器授权的工作区中归拢图片".to_owned());
     }
@@ -1103,12 +1410,19 @@ async fn consolidate_workspace_images(
         .0
         .lock()
         .map_err(|_| "文件授权状态不可用".to_owned())?;
-    consolidate_workspace_images_on_disk(
+    let approved =
+        approved_open_link_fingerprints(&root, &paths, request.open_document_fingerprints)?;
+    let result = consolidate_workspace_images_with_open_links(
         &root,
-        &destination_relative_path,
-        &expected_preview,
+        &request.destination_relative_path,
+        &request.expected_preview,
+        &approved,
         |document| paths.contains(document),
-    )
+    )?;
+    Ok(WorkspaceLinkMoveResponse {
+        changed_documents: result.changed_documents,
+        open_updates: result.open_updates,
+    })
 }
 
 #[tauri::command]
@@ -1134,27 +1448,65 @@ async fn move_workspace_document_with_links(
     app: AppHandle,
     authorized_paths: State<'_, AuthorizedPaths>,
     authorized_roots: State<'_, AuthorizedRoots>,
-    root: String,
-    source_relative_path: String,
-    destination_relative_path: String,
-) -> Result<Vec<String>, String> {
+    request: WorkspaceDocumentLinkMoveRequest,
+) -> Result<WorkspaceLinkMoveResponse, String> {
+    let WorkspaceDocumentLinkMoveRequest {
+        root,
+        source_relative_path,
+        destination_relative_path,
+        expected_preview,
+        open_document_fingerprints,
+    } = request;
     let root = normalize_existing_path(Path::new(&root))?;
     if !is_authorized_root(&authorized_roots, &root)? {
         return Err("拒绝在未经文件夹选择器授权的工作区中移动文档".to_owned());
     }
-    let paths = authorized_paths
+    let mut paths = authorized_paths
         .0
         .lock()
         .map_err(|_| "文件授权状态不可用".to_owned())?;
-    let (source, destination, changed_documents) = move_workspace_document_and_rewrite(
+    let preview = preview_workspace_document_move_on_disk(
         &root,
         &source_relative_path,
         &destination_relative_path,
+    )?;
+    if preview != expected_preview || preview.truncated {
+        return Err("文档链接已变化，请重新检查后再移动".to_owned());
+    }
+    let open_fingerprints =
+        approved_open_link_fingerprints(&root, &paths, open_document_fingerprints)?;
+    let result = move_workspace_document_with_open_links(
+        &root,
+        &source_relative_path,
+        &destination_relative_path,
+        &open_fingerprints,
         |document| paths.contains(document),
     )?;
+    relocate_authorized_paths(&mut paths, &result.source, &result.destination);
     drop(paths);
-    relocate_recent_documents(&app, &source, &destination);
-    Ok(changed_documents)
+    relocate_recent_documents(&app, &result.source, &result.destination);
+    Ok(WorkspaceLinkMoveResponse {
+        changed_documents: result.changed_documents,
+        open_updates: result.open_updates,
+    })
+}
+
+fn approved_open_link_fingerprints(
+    root: &Path,
+    authorized_paths: &HashSet<PathBuf>,
+    fingerprints: HashMap<String, String>,
+) -> Result<HashMap<PathBuf, String>, String> {
+    let mut approved = HashMap::new();
+    for (path, fingerprint) in fingerprints {
+        let path = normalize_existing_path(Path::new(&path))?;
+        if !authorized_paths.contains(&path) || !path.starts_with(root) {
+            return Err("链接同步只接受已授权工作区内的打开文档".to_owned());
+        }
+        if approved.insert(path, fingerprint).is_some() {
+            return Err("打开文档的链接同步快照重复".to_owned());
+        }
+    }
+    Ok(approved)
 }
 
 #[tauri::command]
@@ -1252,6 +1604,22 @@ mod workspace_authorization_tests {
         assert!(validate_copy_destination(&fixture.join("副本.md"), &original).is_ok());
         fs::remove_file(&original).unwrap();
         assert!(validate_copy_destination(&original, &original).is_err());
+        assert!(validate_copy_destination(&fixture.join("副本.md"), &original).is_ok());
+
+        let removed_directory = fixture.join("已删除目录").join("子目录");
+        fs::create_dir_all(&removed_directory).unwrap();
+        let missing_original = removed_directory.join("原文件.md");
+        fs::write(&missing_original, "external").unwrap();
+        let missing_original = fs::canonicalize(missing_original).unwrap();
+        fs::remove_dir_all(fixture.join("已删除目录")).unwrap();
+        assert!(validate_copy_destination(&fixture.join("副本.md"), &missing_original).is_ok());
+        assert!(validate_copy_destination(&missing_original, &missing_original).is_err());
+        fs::create_dir_all(&removed_directory).unwrap();
+        assert!(validate_copy_destination(
+            &removed_directory.join("./原文件.md"),
+            &missing_original
+        )
+        .is_err());
         fs::remove_dir_all(fixture).unwrap();
     }
 
@@ -1406,15 +1774,25 @@ async fn copy_workspace_entry(
 #[tauri::command]
 async fn release_document_authorization(
     authorized_paths: State<'_, AuthorizedPaths>,
+    closed_documents: State<'_, Mutex<ClosedDocumentHistory>>,
     path: String,
+    remember_closed: Option<bool>,
 ) -> Result<(), String> {
     let supplied = PathBuf::from(path);
-    let normalized = normalize_existing_path(&supplied).unwrap_or(supplied);
-    authorized_paths
+    let normalized = normalize_existing_path(&supplied).unwrap_or_else(|_| supplied.clone());
+    let mut paths = authorized_paths
         .0
         .lock()
-        .map_err(|_| "文件授权状态不可用".to_owned())?
-        .remove(&normalized);
+        .map_err(|_| "文件授权状态不可用".to_owned())?;
+    if remember_closed == Some(true) && paths.contains(&supplied) {
+        closed_documents
+            .lock()
+            .map_err(|_| "关闭文件记录不可用".to_owned())?
+            .remember(supplied.clone());
+        paths.remove(&supplied);
+    } else {
+        paths.remove(&normalized);
+    }
     Ok(())
 }
 
@@ -1571,22 +1949,45 @@ async fn list_recent_documents(app: AppHandle) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+async fn list_recent_workspaces(app: AppHandle) -> Result<Vec<String>, String> {
+    read_recent_workspaces(&app)
+}
+
+#[tauri::command]
 async fn open_recent_document(
     app: AppHandle,
     authorized_paths: State<'_, AuthorizedPaths>,
+    closed_documents: State<'_, Mutex<ClosedDocumentHistory>>,
     path: String,
+    reopen_closed: Option<bool>,
 ) -> Result<OpenDocumentResponse, String> {
-    if !read_recent_documents(&app)?
-        .iter()
-        .any(|recent| recent == &path)
+    let supplied = PathBuf::from(&path);
+    let closed = reopen_closed == Some(true)
+        && closed_documents
+            .lock()
+            .map_err(|_| "关闭文件记录不可用".to_owned())?
+            .contains(&supplied);
+    if !closed
+        && !read_recent_documents(&app)?
+            .iter()
+            .any(|recent| recent == &path)
     {
         return Err("拒绝打开不在最近文件记录中的路径".to_owned());
     }
 
-    let path = normalize_existing_path(Path::new(&path))?;
+    let path = normalize_existing_path(&supplied)?;
+    if closed && path != supplied {
+        return Err("关闭的文件路径已变化，请重新选择文件".to_owned());
+    }
     let (bytes, disk_fingerprint) =
         read_document(&path).map_err(|error| format!("读取文件失败：{error}"))?;
     authorize(&authorized_paths, path.clone())?;
+    if closed {
+        closed_documents
+            .lock()
+            .map_err(|_| "关闭文件记录不可用".to_owned())?
+            .forget(&supplied);
+    }
     let _ = remember_recent_document(&app, &path);
 
     Ok(OpenDocumentResponse {
@@ -1644,7 +2045,7 @@ async fn rename_document(
     authorized_paths: State<'_, AuthorizedPaths>,
     authorized_roots: State<'_, AuthorizedRoots>,
     request: RenameDocumentRequest,
-) -> Result<SavedDocumentResponse, String> {
+) -> Result<RenamedDocumentResponse, String> {
     let source = normalize_existing_path(Path::new(&request.path))?;
     let mut paths = authorized_paths
         .0
@@ -1658,6 +2059,7 @@ async fn rename_document(
     if !workspace_io::is_markdown_path(&destination) {
         return Err("重命名后必须保留 Markdown 扩展名".to_owned());
     }
+    let mut open_updates = Vec::new();
     if let Some(root) = request.workspace_root {
         let root = normalize_existing_path(Path::new(&root))?;
         if !is_authorized_root(&authorized_roots, &root)? {
@@ -1681,12 +2083,16 @@ async fn rename_document(
         if request.expected_link_preview.as_ref() != Some(&preview) || preview.truncated {
             return Err("文档链接已变化，请重新检查后再重命名".to_owned());
         }
-        rename_workspace_document_and_rewrite(
+        let open_fingerprints =
+            approved_open_link_fingerprints(&root, &paths, request.open_document_fingerprints)?;
+        open_updates = rename_workspace_document_with_open_links(
             &root,
             &source_relative,
             &destination_relative,
+            &open_fingerprints,
             |path| paths.contains(path),
-        )?;
+        )?
+        .open_updates;
     } else {
         if request.expected_link_preview.is_some() {
             return Err("链接更新缺少已授权的工作区".to_owned());
@@ -1697,9 +2103,16 @@ async fn rename_document(
     relocate_authorized_paths(&mut paths, &source, &destination);
     drop(paths);
     relocate_recent_documents(&app, &source, &destination);
-    Ok(SavedDocumentResponse {
+    let disk_fingerprint = open_updates
+        .iter()
+        .find(|update| update.path == display_path(&destination))
+        .map_or(request.expected_fingerprint, |update| {
+            update.disk_fingerprint.clone()
+        });
+    Ok(RenamedDocumentResponse {
         path: display_path(&destination),
-        disk_fingerprint: request.expected_fingerprint,
+        disk_fingerprint,
+        open_updates,
     })
 }
 
@@ -1757,8 +2170,25 @@ fn save_document_copy(
 }
 
 fn validate_copy_destination(destination: &Path, protected: &Path) -> Result<(), String> {
-    let protected =
-        normalize_existing_path(protected).or_else(|_| normalize_destination_path(protected))?;
+    // The protected document and any of its parents may have been deleted.
+    // Resolve the surviving ancestor, retaining the missing path components.
+    let mut ancestor = protected;
+    let mut missing = Vec::new();
+    let protected = loop {
+        match fs::canonicalize(ancestor) {
+            Ok(mut resolved) => {
+                for component in missing.iter().rev() {
+                    resolved.push(component);
+                }
+                break resolved;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                missing.push(ancestor.file_name().ok_or("原文件路径无效")?);
+                ancestor = ancestor.parent().ok_or("原文件路径缺少父目录")?;
+            }
+            Err(error) => return Err(format!("无法解析原文件路径：{error}")),
+        }
+    };
     let destination = normalize_existing_path(destination)
         .or_else(|_| normalize_destination_path(destination))?;
     if destination == protected {
@@ -1867,11 +2297,12 @@ async fn restore_application_session(
                 .0
                 .lock()
                 .map_err(|_| "工作区授权状态不可用")?
-                .insert(resolved);
+                .insert(resolved.clone());
             *active_watcher
                 .0
                 .lock()
                 .map_err(|_| "工作区监听状态不可用")? = Some(watcher);
+            let _ = remember_recent_path(&app, RECENT_WORKSPACE_FILE, "文件夹", &resolved);
             Ok::<_, String>(workspace)
         })();
         match result {
@@ -1954,6 +2385,20 @@ async fn export_html(app: AppHandle, request: ExportHtmlRequest) -> Result<Optio
     Ok(Some(display_path(&path)))
 }
 
+#[tauri::command]
+async fn export_pdf(app: AppHandle, request: ExportPdfRequest) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pdf_export::export(
+            &app,
+            request.bytes,
+            &request.suggested_name,
+            request.metadata.as_ref(),
+        )
+    })
+    .await
+    .map_err(|error| format!("PDF 导出任务失败：{error}"))?
+}
+
 fn export_image_to_path(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
     const MAXIMUM_PNG_BYTES: usize = 128 * 1024 * 1024;
@@ -1996,144 +2441,178 @@ async fn export_image(
     Ok(Some(display_path(&path)))
 }
 
-fn detect_pandoc_at(program: &OsStr) -> PandocStatus {
-    let version = Command::new(program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .next()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(|line| line.chars().take(200).collect::<String>())
-        });
-    PandocStatus {
-        available: version.is_some(),
-        version,
-        install_url: PANDOC_INSTALL_URL.to_owned(),
+fn export_docx_to_path(
+    path: &Path,
+    html: &[u8],
+    program: &OsStr,
+    reference: Option<&[u8]>,
+    metadata: Option<&DocumentExportMetadata>,
+) -> Result<(PathBuf, Vec<String>), String> {
+    if let Some(metadata) = metadata {
+        metadata.validate()?;
     }
-}
-
-fn detect_pandoc() -> PandocStatus {
-    detect_pandoc_at(OsStr::new("pandoc"))
-}
-
-fn validate_pandoc_html(bytes: &[u8], maximum_bytes: usize) -> Result<(), String> {
-    if bytes.len() > maximum_bytes {
-        return Err("DOCX 导出 HTML 超过 160 MiB 限制".to_owned());
-    }
-    let html = std::str::from_utf8(bytes).map_err(|_| "DOCX 导出 HTML 不是 UTF-8".to_owned())?;
-    if !html.trim_start().starts_with("<!doctype html>") {
-        return Err("DOCX 导出输入不是完整 HTML 文档".to_owned());
-    }
-    Ok(())
-}
-
-fn validate_docx_bytes(bytes: &[u8], maximum_bytes: usize) -> Result<(), String> {
-    if bytes.len() > maximum_bytes {
-        return Err("Pandoc 生成的 DOCX 超过 256 MiB 限制".to_owned());
-    }
-    if !bytes.starts_with(b"PK\x03\x04") {
-        return Err("Pandoc 未生成有效的 DOCX 容器".to_owned());
-    }
-    Ok(())
-}
-
-fn convert_html_to_docx_at(program: &OsStr, html: &[u8]) -> Result<Vec<u8>, String> {
-    validate_pandoc_html(html, MAXIMUM_PANDOC_HTML_BYTES)?;
-    let directory = tempfile::Builder::new()
-        .prefix("mdeditor-pandoc-")
-        .tempdir()
-        .map_err(|error| format!("无法创建 Pandoc 临时目录：{error}"))?;
-    let input = directory.path().join("input.html");
-    let output = directory.path().join("output.docx");
-    fs::write(&input, html).map_err(|error| format!("无法写入 Pandoc 临时输入：{error}"))?;
-
-    let result = Command::new(program)
-        .arg("--sandbox")
-        .arg("--from=html")
-        .arg("--to=docx")
-        .arg("--output")
-        .arg(&output)
-        .arg(&input)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                format!("未检测到 Pandoc，请先安装：{PANDOC_INSTALL_URL}")
-            } else {
-                format!("无法启动 Pandoc：{error}")
-            }
-        })?;
-    if !result.status.success() {
-        let details = String::from_utf8_lossy(&result.stderr)
-            .trim()
-            .chars()
-            .take(2_000)
-            .collect::<String>();
-        return Err(if details.is_empty() {
-            format!("Pandoc 转换失败（退出状态 {}）", result.status)
-        } else {
-            format!("Pandoc 转换失败：{details}")
-        });
-    }
-
-    let metadata = fs::metadata(&output).map_err(|error| format!("读取 DOCX 结果失败：{error}"))?;
-    if metadata.len() > MAXIMUM_DOCX_BYTES as u64 {
-        return Err("Pandoc 生成的 DOCX 超过 256 MiB 限制".to_owned());
-    }
-    let bytes = fs::read(&output).map_err(|error| format!("读取 DOCX 结果失败：{error}"))?;
-    validate_docx_bytes(&bytes, MAXIMUM_DOCX_BYTES)?;
-    Ok(bytes)
-}
-
-fn export_docx_to_path(path: &Path, html: &[u8], program: &OsStr) -> Result<PathBuf, String> {
     let path = normalize_destination_path(path)?;
     let expected_fingerprint = match read_document(&path) {
         Ok((_, fingerprint)) => Some(fingerprint),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(format!("检查 DOCX 导出目标失败：{error}")),
     };
-    let bytes = convert_html_to_docx_at(program, html)?;
-    atomic_save(&path, &bytes, expected_fingerprint.as_deref())
+    let mut converted = convert_html_to_docx_at(program, html, reference)?;
+    if let Some(metadata) = metadata {
+        converted.bytes = metadata.apply_to_docx(&converted.bytes)?;
+        docx_reference::validate_package(
+            &converted.bytes,
+            160 * 1024 * 1024,
+            512 * 1024 * 1024,
+            false,
+        )
+        .map_err(|error| format!("DOCX 文档属性结果无效：{error}"))?;
+    }
+    atomic_save(&path, &converted.bytes, expected_fingerprint.as_deref())
         .map_err(|error| format!("导出 DOCX 失败：{error}"))?;
-    normalize_existing_path(&path)
+    Ok((normalize_existing_path(&path)?, converted.warnings))
 }
 
 #[tauri::command]
 async fn get_pandoc_status() -> Result<PandocStatus, String> {
-    tauri::async_runtime::spawn_blocking(detect_pandoc)
+    tauri::async_runtime::spawn_blocking(|| detect_pandoc_at(OsStr::new("pandoc")))
         .await
         .map_err(|error| format!("检测 Pandoc 失败：{error}"))
 }
 
 #[tauri::command]
-async fn export_docx(app: AppHandle, request: ExportDocxRequest) -> Result<Option<String>, String> {
-    if !detect_pandoc().available {
-        return Err(format!("未检测到 Pandoc，请先安装：{PANDOC_INSTALL_URL}"));
+async fn export_docx(
+    app: AppHandle,
+    request: ExportDocxRequest,
+) -> Result<Option<ExportDocxResponse>, String> {
+    if let Some(metadata) = &request.metadata {
+        metadata.validate()?;
     }
-    let selected = app
-        .dialog()
-        .file()
-        .add_filter("Word document", &["docx"])
-        .set_file_name(&request.suggested_name)
-        .blocking_save_file();
-    let Some(selected) = selected else {
-        return Ok(None);
+    let reference_app = app.clone();
+    let id = request.reference_template_id;
+    let reference = tauri::async_runtime::spawn_blocking(move || {
+        let state = reference_app.state::<DocxReferences>();
+        let _guard = state
+            .0
+            .lock()
+            .map_err(|_| "DOCX 模板状态不可用".to_owned())?;
+        docx_reference::export_snapshot(
+            &app_data_file(&reference_app, "docx-templates", "current.json")?,
+            id.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| format!("检查 DOCX 模板失败：{error}"))??;
+    #[cfg(feature = "webdriver")]
+    let test_path = std::env::var_os("MDEDITOR_NATIVE_DOCX_EXPORT_PATH").map(PathBuf::from);
+    #[cfg(not(feature = "webdriver"))]
+    let test_path: Option<PathBuf> = None;
+    let selected = if let Some(path) = test_path {
+        if !path.is_absolute() {
+            return Err("原生 DOCX 测试目标必须是绝对路径".to_owned());
+        }
+        path
+    } else {
+        let selected = app
+            .dialog()
+            .file()
+            .add_filter("Word document", &["docx"])
+            .set_file_name(&request.suggested_name)
+            .blocking_save_file();
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
+        selected
+            .into_path()
+            .map_err(|_| "当前只支持导出到本地文件".to_owned())?
     };
-    let selected = selected
-        .into_path()
-        .map_err(|_| "当前只支持导出到本地文件".to_owned())?;
-    let path = tauri::async_runtime::spawn_blocking(move || {
-        export_docx_to_path(&selected, &request.bytes, OsStr::new("pandoc"))
+    let (path, warnings) = tauri::async_runtime::spawn_blocking(move || {
+        export_docx_to_path(
+            &selected,
+            &request.bytes,
+            OsStr::new("pandoc"),
+            reference.as_deref(),
+            request.metadata.as_ref(),
+        )
     })
     .await
     .map_err(|error| format!("等待 Pandoc 转换失败：{error}"))??;
-    Ok(Some(display_path(&path)))
+    Ok(Some(ExportDocxResponse {
+        path: display_path(&path),
+        warnings,
+    }))
+}
+
+#[tauri::command]
+async fn get_docx_reference_template(
+    app: AppHandle,
+) -> Result<Option<DocxReferenceTemplate>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DocxReferences>();
+        let _guard = state
+            .0
+            .lock()
+            .map_err(|_| "DOCX 模板状态不可用".to_owned())?;
+        docx_reference::get(&app_data_file(&app, "docx-templates", "current.json")?)
+    })
+    .await
+    .map_err(|error| format!("读取 DOCX 模板失败：{error}"))?
+}
+
+#[tauri::command]
+async fn get_docx_export_page_bounds(
+    app: AppHandle,
+    reference_template_id: Option<String>,
+) -> Result<docx_image_layout::DocxPageBounds, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DocxReferences>();
+        let _guard = state
+            .0
+            .lock()
+            .map_err(|_| "DOCX 模板状态不可用".to_owned())?;
+        let reference = docx_reference::export_snapshot(
+            &app_data_file(&app, "docx-templates", "current.json")?,
+            reference_template_id.as_deref(),
+        )?;
+        docx_image_layout::export_page_bounds(reference.as_deref())
+    })
+    .await
+    .map_err(|error| format!("读取 DOCX 页面失败：{error}"))?
+}
+
+#[tauri::command]
+async fn import_docx_reference_template(
+    app: AppHandle,
+    request: ImportDocxReferenceRequest,
+) -> Result<DocxReferenceTemplate, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DocxReferences>();
+        let _guard = state
+            .0
+            .lock()
+            .map_err(|_| "DOCX 模板状态不可用".to_owned())?;
+        docx_reference::import(
+            &app_data_file(&app, "docx-templates", "current.json")?,
+            &request.file_name,
+            &request.bytes,
+        )
+    })
+    .await
+    .map_err(|error| format!("保存 DOCX 模板失败：{error}"))?
+}
+
+#[tauri::command]
+async fn clear_docx_reference_template(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DocxReferences>();
+        let _guard = state
+            .0
+            .lock()
+            .map_err(|_| "DOCX 模板状态不可用".to_owned())?;
+        docx_reference::clear(&app_data_file(&app, "docx-templates", "current.json")?)
+    })
+    .await
+    .map_err(|error| format!("清除 DOCX 模板失败：{error}"))?
 }
 
 fn recovery_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -2174,13 +2653,20 @@ fn clear_recovery_snapshot_at_path(path: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn load_recovery_snapshot(app: AppHandle) -> Result<Option<Vec<u8>>, String> {
+async fn load_recovery_snapshot(app: AppHandle) -> Result<Option<String>, String> {
     load_recovery_snapshot_from_path(&recovery_path(&app)?)
+        .map(|snapshot| snapshot.map(|bytes| byte_transport::encode(&bytes)))
 }
 
 #[tauri::command]
-async fn save_recovery_snapshot(app: AppHandle, bytes: Vec<u8>) -> Result<(), String> {
-    save_recovery_snapshot_to_path(&recovery_path(&app)?, &bytes)
+async fn save_recovery_snapshot(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("恢复稿必须使用原始字节传输".to_owned());
+    };
+    save_recovery_snapshot_to_path(&recovery_path(&app)?, bytes)
 }
 
 #[tauri::command]
@@ -2200,14 +2686,29 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init());
     #[cfg(feature = "webdriver")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+    #[cfg(windows)]
+    let builder = builder.setup(|app| Ok(clipboard_access::install(app)?));
 
     builder
         .manage(AuthorizedPaths::default())
+        .manage(Mutex::new(ClosedDocumentHistory::default()))
         .manage(StartupPaths(Mutex::new(startup_paths)))
         .manage(AuthorizedRoots::default())
         .manage(ActiveWorkspaceWatcher::default())
         .manage(ActiveWorkspaceSearches::default())
         .manage(DroppedImages::default())
+        .manage(DocxReferences::default())
+        .manage(pdf_export::PdfExports::default())
+        .register_uri_scheme_protocol("mdeditor-pdf", |context, request| {
+            context
+                .app_handle()
+                .state::<pdf_export::PdfExports>()
+                .serve(
+                    context.webview_label(),
+                    request.method().as_str(),
+                    request.uri().path(),
+                )
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 let app = window.app_handle().clone();
@@ -2250,6 +2751,7 @@ pub fn run() {
             refresh_workspace,
             close_workspace,
             open_workspace_document,
+            read_workspace_document,
             open_workspace_link,
             import_workspace_image,
             import_workspace_image_data,
@@ -2279,12 +2781,18 @@ pub fn run() {
             cancel_workspace_search,
             open_recent_document,
             list_recent_documents,
+            list_recent_workspaces,
             save_document,
             rename_document,
             save_document_as,
             export_html,
+            export_pdf,
             export_image,
             get_pandoc_status,
+            get_docx_reference_template,
+            get_docx_export_page_bounds,
+            import_docx_reference_template,
+            clear_docx_reference_template,
             export_docx,
             load_recovery_snapshot,
             save_recovery_snapshot,
@@ -2296,10 +2804,8 @@ pub fn run() {
 
 #[cfg(test)]
 mod export_tests {
-    use super::{
-        detect_pandoc_at, export_html_to_path, export_image_to_path, validate_docx_bytes,
-        validate_pandoc_html,
-    };
+    use super::{detect_pandoc_at, export_html_to_path, export_image_to_path};
+    use crate::{docx_export::validate_pandoc_html, docx_reference::validate_package};
     use std::{ffi::OsStr, fs, time::SystemTime};
 
     #[test]
@@ -2358,9 +2864,8 @@ mod export_tests {
         assert!(validate_pandoc_html(b"<!doctype html><p>safe</p>", 64).is_ok());
         assert!(validate_pandoc_html(b"not html", 64).is_err());
         assert!(validate_pandoc_html(b"<!doctype html>", 8).is_err());
-        assert!(validate_docx_bytes(b"PK\x03\x04docx", 16).is_ok());
-        assert!(validate_docx_bytes(b"not docx", 16).is_err());
-        assert!(validate_docx_bytes(b"PK\x03\x04docx", 7).is_err());
+        assert!(validate_package(b"PK\x03\x04docx", 16, 32, true).is_err());
+        assert!(validate_package(b"not docx", 16, 32, true).is_err());
     }
 }
 

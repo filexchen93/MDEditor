@@ -1,7 +1,8 @@
 import { ensureSyntaxTree } from "@codemirror/language";
-import { indentLess, insertTab, undo } from "@codemirror/commands";
+import { indentLess, insertTab, redo, undo } from "@codemirror/commands";
 import { EditorSelection, type EditorState } from "@codemirror/state";
-import { describe, expect, it } from "vitest";
+import { EditorView, type ViewUpdate } from "@codemirror/view";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   collectDocumentOutline,
@@ -10,6 +11,77 @@ import {
 } from "./source-editor.js";
 
 describe("source editor state", () => {
+  it.each([
+    { text: "", lineSeparator: "\n", hasFinalNewline: false },
+    { text: "中文🙂", lineSeparator: "\n", hasFinalNewline: false },
+    { text: "中文\n", lineSeparator: "\n", hasFinalNewline: true },
+    { text: "中文\r", lineSeparator: "\n", hasFinalNewline: true },
+    { text: "中文\r\n", lineSeparator: "\r\n", hasFinalNewline: true },
+  ] as const)(
+    "notifies document metadata using only a bounded tail for $text",
+    ({ text, lineSeparator, hasFinalNewline }) => {
+      const onDocumentChange = vi.fn();
+      const state = createSourceEditorState({
+        text: "before",
+        lineSeparator,
+        onDocumentChange,
+      });
+      const transaction = state.update({
+        changes: { from: 0, to: state.doc.length, insert: text },
+      });
+      const next = transaction.state;
+      const slice = vi.spyOn(next, "sliceDoc");
+      for (const listener of next.facet(EditorView.updateListener)) {
+        listener({
+          state: next,
+          docChanged: transaction.docChanged,
+        } as ViewUpdate);
+      }
+      expect(onDocumentChange).toHaveBeenCalledExactlyOnceWith({
+        length: next.doc.length,
+        hasFinalNewline,
+      });
+      expect(slice.mock.calls).toEqual([
+        [Math.max(0, next.doc.length - 1), next.doc.length],
+      ]);
+    },
+  );
+
+  it("keeps opt-in text snapshots compatible through edits, undo and redo, ignoring selection", () => {
+    const onDocumentChange = vi.fn();
+    const onTextChange = vi.fn();
+    let state = createSourceEditorState({
+      text: "中文\r\n",
+      lineSeparator: "\r\n",
+      onDocumentChange,
+      onTextChange,
+    });
+    const dispatch = (transaction: ReturnType<EditorState["update"]>) => {
+      state = transaction.state;
+      for (const listener of state.facet(EditorView.updateListener)) {
+        listener({ state, docChanged: transaction.docChanged } as ViewUpdate);
+      }
+    };
+    dispatch(state.update({ selection: { anchor: 1 } }));
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(onTextChange).not.toHaveBeenCalled();
+    dispatch(
+      state.update({ changes: { from: state.doc.length, insert: "末尾" } }),
+    );
+    expect(undo({ state, dispatch })).toBe(true);
+    expect(redo({ state, dispatch })).toBe(true);
+    expect(onTextChange.mock.calls).toEqual([
+      ["中文\r\n末尾"],
+      ["中文\r\n"],
+      ["中文\r\n末尾"],
+    ]);
+    expect(onDocumentChange.mock.calls).toEqual([
+      [{ length: 5, hasFinalNewline: false }],
+      [{ length: 3, hasFinalNewline: true }],
+      [{ length: 5, hasFinalNewline: false }],
+    ]);
+  });
+
   it("inserts literal tabs and indents selected CRLF lines reversibly", () => {
     let state = createSourceEditorState({
       text: "中文\r\nsecond\r\n",
@@ -168,8 +240,51 @@ describe("source editor state", () => {
         text: "Setext title",
         from: text.indexOf("Setext title"),
       },
-      { level: 3, text: "无标题", from: text.indexOf("###") + 3 },
+      {
+        level: 3,
+        text: "无标题",
+        from: text.indexOf("###") + 3,
+        anchorText: "",
+      },
       { level: 2, text: "Nested", from: text.indexOf("Nested") },
+    ]);
+  });
+
+  it("finds headings inside lists and quotes while ignoring code, tables and HTML", () => {
+    const text = [
+      "> ## Quoted *title*",
+      ">",
+      "> - ### Listed 🙂",
+      "",
+      "- Nested setext",
+      "  -------------",
+      "",
+      "```javascript",
+      "// # Code comment",
+      "const template = `## Template`;",
+      "```",
+      "",
+      "    # Indented code",
+      "",
+      "| # Table | ## Cell |",
+      "| --- | --- |",
+      "| ### Hidden | Text |",
+      "",
+      "<div>",
+      "# HTML body",
+      "</div>",
+      "",
+      "# Final",
+    ].join("\n");
+    const state = createSourceEditorState({ text });
+    const tree = ensureSyntaxTree(state, state.doc.length, 1000);
+
+    expect(tree).not.toBeNull();
+    expect(collectDocumentOutline(state, tree ?? undefined)).toEqual([
+      { level: 2, text: "Quoted *title*", from: text.indexOf("Quoted") },
+      { level: 3, text: "Listed 🙂", from: text.indexOf("Listed") },
+      { level: 2, text: "Nested setext", from: text.indexOf("Nested") },
+      { level: 1, text: "Final", from: text.indexOf("Final") },
     ]);
   });
 });

@@ -1,5 +1,57 @@
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import {
+  ensureSyntaxTree,
+  syntaxTree,
+  syntaxTreeAvailable,
+} from "@codemirror/language";
 import { countColumn, type EditorState } from "@codemirror/state";
+import { syntaxTreeAt } from "./syntax-context.js";
+
+export interface CodeBlockTarget {
+  readonly from: number;
+  readonly to: number;
+  readonly fenced: boolean;
+}
+
+export function codeBlockNode(
+  tree: ReturnType<typeof syntaxTree>,
+  { from, to, fenced }: CodeBlockTarget,
+) {
+  const name = fenced ? "FencedCode" : "CodeBlock";
+  let node = tree.resolve(from, 1);
+  while (node.parent && node.name !== name) node = node.parent;
+  return node.name === name && node.from === from && node.to === to
+    ? node
+    : null;
+}
+
+export function codeBlockAt(
+  state: EditorState,
+  position: number,
+  completion: "complete" | "partial" = "complete",
+): CodeBlockTarget | null {
+  const tree = syntaxTreeAt(state, position);
+  for (const side of [1, -1] as const) {
+    let node = tree.resolve(position, side);
+    while (
+      node.parent &&
+      node.name !== "FencedCode" &&
+      node.name !== "CodeBlock"
+    ) {
+      node = node.parent;
+    }
+    const fenced = node.name === "FencedCode";
+    if (!fenced && node.name !== "CodeBlock") continue;
+    // A partial parser tree may contain the beginning of an unfinished block.
+    if (
+      completion === "complete" &&
+      !syntaxTreeAvailable(state, Math.min(state.doc.length, node.to + 1)) &&
+      !(fenced && node.getChildren("CodeMark").length > 1)
+    )
+      continue;
+    return { from: node.from, to: node.to, fenced };
+  }
+  return null;
+}
 
 /** Read the current syntax node rather than a possibly stale widget snapshot. */
 export function codeTextAtRange(
@@ -9,7 +61,7 @@ export function codeTextAtRange(
 ): string | null {
   if (from < 0 || to > state.doc.length) return null;
   const tree = ensureSyntaxTree(state, to, 50) ?? syntaxTree(state);
-  let node = tree.resolveInner(from, 1);
+  let node = tree.resolve(from, 1);
   while (!["InlineCode", "FencedCode", "CodeBlock"].includes(node.name)) {
     if (node.parent === null) return null;
     node = node.parent;
@@ -81,7 +133,9 @@ export const codeCopyCss = `
 .md-code-copy:hover, .md-code-copy:focus-visible { opacity:1; }
 .md-code-copy:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
 .md-code-copy-block { position:absolute; right:.65em; top:.65em; min-width:5em; margin:0; }
-.md-code-copy-host { position:relative; padding-right:5.5em; }
+.md-code-copy-host { min-width:0; margin:1em 0; }
+.md-code-copy-host > .md-code-copy-block { position:static; display:flex; width:fit-content; max-width:100%; margin:0 0 .4em auto; white-space:normal; }
+.md-code-copy-host > pre { margin:0; }
 @media print { .md-code-copy { display:none !important; } }
 `;
 
@@ -96,6 +150,7 @@ export function createCodeCopyButton(
   button.className = `md-code-copy${block ? " md-code-copy-block" : ""}`;
   const label = block ? "复制代码块" : "复制行内代码";
   let disposed = false;
+  let copying = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const status = (result: "ready" | "success" | "failure") => {
     button.textContent =
@@ -127,9 +182,11 @@ export function createCodeCopyButton(
   const copy = async (event: MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    if (button.disabled) return;
+    if (copying) return;
     clearTimeout(timer);
-    button.disabled = true;
+    copying = true;
+    // Keep keyboard focus while rejecting further activations of this control.
+    button.setAttribute("aria-disabled", "true");
     let succeeded: boolean;
     try {
       const text = readText();
@@ -140,7 +197,8 @@ export function createCodeCopyButton(
       succeeded = false;
     }
     if (disposed) return;
-    button.disabled = false;
+    copying = false;
+    button.removeAttribute("aria-disabled");
     status(succeeded ? "success" : "failure");
     timer = setTimeout(() => status("ready"), 2000);
   };
@@ -166,15 +224,20 @@ export function installPreviewCodeCopy(
   root: Document | HTMLElement,
 ): () => void {
   const doc = root.nodeType === 9 ? (root as Document) : root.ownerDocument!;
-  const style = doc.createElement("style");
-  style.textContent = codeCopyCss;
-  (root.nodeType === 9 ? doc.head : root).append(style);
+  let style: HTMLStyleElement | undefined;
   const disposers: (() => void)[] = [];
   const copiedBlocks = new Set<HTMLElement>();
   for (const code of root.querySelectorAll<HTMLElement>("code")) {
     if (code.closest(".md-math, .md-diagram")) continue;
     const pre = code.closest("pre");
     if (pre !== null && copiedBlocks.has(pre)) continue;
+    // Adding a stylesheet can invalidate an already laid-out preview, even when
+    // no copy control needs it. Keep code-free documents untouched.
+    if (style === undefined) {
+      style = doc.createElement("style");
+      style.textContent = codeCopyCss;
+      (root.nodeType === 9 ? doc.head : root).append(style);
+    }
     const text =
       code.dataset.mdCodeText ?? pre?.textContent ?? code.textContent ?? "";
     const { button, dispose } = createCodeCopyButton(
@@ -182,20 +245,25 @@ export function installPreviewCodeCopy(
       () => text,
       pre !== null,
     );
+    let host: HTMLElement | undefined;
     if (pre !== null) {
       // Only one copy action per block, even for raw HTML with multiple code tags.
       copiedBlocks.add(pre);
-      pre.classList.add("md-code-copy-host");
-      pre.append(button);
+      // Keep controls outside the code's horizontal scroller and text content.
+      // The original pre/code descendants also retain their source-map identity.
+      host = doc.createElement("div");
+      host.className = "md-code-copy-host";
+      pre.replaceWith(host);
+      host.append(button, pre);
     } else code.after(button);
     disposers.push(() => {
       dispose();
       button.remove();
-      pre?.classList.remove("md-code-copy-host");
+      if (host !== undefined && pre?.parentNode === host) host.replaceWith(pre);
     });
   }
   return () => {
     disposers.forEach((dispose) => dispose());
-    style.remove();
+    style?.remove();
   };
 }

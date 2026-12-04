@@ -26,6 +26,7 @@
     "test:native": "wdio run wdio.native.conf.mjs",
     "test:native:restart": "node scripts/native-restart-test.mjs",
     "test:native:session": "node scripts/native-session-restart-test.mjs",
+    "benchmark:native": "node scripts/native-performance-test.mjs",
     "test:native:manual": "pnpm build:native-manual && node scripts/native-manual-acceptance.mjs",
     "test:native:manual:prepare": "pnpm build:native-manual && node scripts/native-manual-acceptance.mjs --prepare-only",
     "test:native:manual:verify": "node scripts/native-manual-evidence.mjs"
@@ -47,6 +48,7 @@
     "eslint-plugin-react-refresh": "^0.5.4",
     "expect-webdriverio": "5.7.0",
     "globals": "^17.11.0",
+    "pdfjs-dist": "6.3.289",
     "prettier": "^3.7.3",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.48.0",

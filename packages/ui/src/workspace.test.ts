@@ -22,6 +22,90 @@ function savedSession(id: string, path: string): DocumentSession {
 }
 
 describe("workspace tabs", () => {
+  it("records metadata edits only in their document and retains a concurrent edit after save", () => {
+    let state = createWorkspaceState(createUntitledSession("one"));
+    state = workspaceReducer(state, {
+      type: "add",
+      session: createUntitledSession("two"),
+    });
+    const otherTab = state.tabs[1];
+    state = workspaceReducer(state, {
+      type: "edit",
+      id: "one",
+      change: { hasFinalNewline: true },
+    });
+    state = workspaceReducer(state, {
+      type: "edit",
+      id: "one",
+      change: { hasFinalNewline: false },
+    });
+    state = workspaceReducer(state, {
+      type: "save",
+      id: "one",
+      path: "C:/中文.md",
+      diskFingerprint: "saved",
+      revision: 1,
+    });
+    expect(state.activeId).toBe("two");
+    expect(state.tabs[1]).toBe(otherTab);
+    expect(state.tabs[0]?.session).toMatchObject({
+      currentRevision: 2,
+      savedRevision: 1,
+      hasFinalNewline: false,
+    });
+    expect(isDirty(state.tabs[0]!.session)).toBe(true);
+  });
+
+  it("records synchronized links as saved while a subsequent undo remains dirty", () => {
+    let state = createWorkspaceState(savedSession("one", "C:\\notes\\one.md"));
+    state = workspaceReducer(state, {
+      type: "edit",
+      id: "one",
+      text: "[link](new.md)",
+    });
+    state = workspaceReducer(state, {
+      type: "syncedLinks",
+      id: "one",
+      path: "C:\\notes\\renamed.md",
+      diskFingerprint: "updated",
+    });
+    expect(state.tabs[0]?.session).toMatchObject({
+      currentRevision: 1,
+      savedRevision: 1,
+      diskFingerprint: "updated",
+      path: "C:\\notes\\renamed.md",
+    });
+    expect(isDirty(state.tabs[0]!.session)).toBe(false);
+    state = workspaceReducer(state, {
+      type: "edit",
+      id: "one",
+      text: "[link](old.md)",
+    });
+    expect(isDirty(state.tabs[0]!.session)).toBe(true);
+    expect(state.tabs[0]?.session.diskFingerprint).toBe("updated");
+  });
+  it("deduplicates batched opens by path while retaining the original tab and edits", () => {
+    const path = "C:\\notes\\one.md";
+    let state = createWorkspaceState(savedSession("first-id", path));
+    state = workspaceReducer(state, {
+      type: "edit",
+      id: "first-id",
+      text: "draft",
+    });
+    const original = state.tabs[0];
+    state = workspaceReducer(state, {
+      type: "add",
+      session: createUntitledSession("other-tab"),
+    });
+    state = workspaceReducer(state, {
+      type: "add",
+      session: savedSession("second-id", path),
+    });
+    expect(state.tabs).toHaveLength(2);
+    expect(state.tabs[0]).toBe(original);
+    expect(state.activeId).toBe("first-id");
+  });
+
   it("keeps revisions independent while activating documents", () => {
     let state = createWorkspaceState(createUntitledSession("first"));
     state = workspaceReducer(state, {

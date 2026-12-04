@@ -9,6 +9,7 @@ export const markdownFeatureNames = [
   "alerts",
   "footnotes",
   "inlineMath",
+  "scriptDelimiters",
   "blockMath",
   "mermaid",
 ] as const;
@@ -41,6 +42,7 @@ const defaultFeatures: Readonly<Record<MarkdownFeature, boolean>> =
     alerts: true,
     footnotes: true,
     inlineMath: true,
+    scriptDelimiters: false,
     blockMath: true,
     mermaid: true,
   });

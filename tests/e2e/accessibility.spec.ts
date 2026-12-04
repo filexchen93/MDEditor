@@ -64,6 +64,7 @@ test("hybrid preview controls pass automated accessibility audit", async ({
   page,
 }) => {
   await page.goto("/");
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
   const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
   await editor.click();
   await page.keyboard.insertText(
@@ -92,10 +93,12 @@ test("outline and search panels pass automated accessibility audit", async ({
   page,
 }) => {
   await page.goto("/");
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
   const editor = page.getByRole("textbox", { name: "Markdown 源码编辑器" });
   await editor.click();
   await page.keyboard.insertText("# 第一章\n\n正文\n\n## 第二节\n");
   await editor.press("ControlOrMeta+End");
+  await page.getByRole("radio", { name: "混合", exact: true }).click();
   await page
     .getByRole("toolbar", { name: "Markdown 格式与插入工具" })
     .getByRole("button", { name: "大纲" })

@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-23
+- Last amended: 2026-10-01
 
 ## Context
 
@@ -17,10 +18,20 @@ snapshots are migrated during parsing. Restored documents always receive new
 untitled IDs and lose native path authorization, so each must pass through an
 explicit Save As dialog before it can write to disk.
 
+Auto-save is an opt-in renderer policy and defaults off. Its selectable idle
+delay is 2, 5, 10 or 30 seconds. It may call the normal save command only for a
+dirty, writable document that already has both a path and disk fingerprint.
+The saved revision is the revision captured when the write starts, so edits
+made during the write remain dirty and recoverable. Untitled documents never
+trigger Save As automatically. Any background save failure pauses that tab
+without automatic retry until a successful manual Save or Save As resolves it.
+
 ## Alternatives considered
 
 - Truncate and write in place: rejected because interruption can leave an empty or partial file.
-- Periodic direct autosave to the user file: rejected because it overwrites external edits and blurs explicit save state.
+- Unconditional periodic direct autosave: rejected because it can overwrite
+  external edits, repeatedly fail and blur explicit save state. The opt-in idle
+  policy still uses the normal fingerprint-checked state machine.
 - Recovery files beside documents: rejected because it pollutes user directories and may leak content.
 
 ## Consequences
@@ -30,3 +41,11 @@ Native adapters need platform-specific replacement behavior and fault-injection 
 ## Review conditions
 
 Review if a target filesystem cannot provide the assumed replacement semantics or durability tests show a gap between flush and replacement.
+
+## 2026-10-01 extension: bounded Windows replacement retries
+
+An actual native image-operation workflow encountered Windows access denial on a subsequent save. Atomic replacement now retries Windows access-denied, sharing-violation and lock-violation errors at most 12 times, waiting 20 ms between attempts. This protects against short-lived replacement blockers; it does not bypass file permissions or retry every filesystem failure.
+
+The already flushed temporary file is retained for those attempts. Before every replacement attempt the target fingerprint is checked again. A new external version cancels with a conflict, while an exhausted retry limit returns the filesystem error and cleans up the temporary file, retaining the original target. Normal saves add no wait.
+
+Windows tests hold actual file handles without `FILE_SHARE_DELETE`: releasing the handle permits a later replacement without rewriting the temporary file, an external edit during the retry is preserved, and a permanently held handle exhausts the retry count without changing the target or leaking a temporary file. This demonstrates the bounded sharing-lock behavior; it does not establish which external handle caused the earlier native access denial.

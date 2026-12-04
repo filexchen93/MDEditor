@@ -1,4 +1,11 @@
-import { useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 
 import type {
   OpenedWorkspace,
@@ -8,6 +15,7 @@ import type {
 } from "@mdeditor/document-session";
 
 import { rankWorkspaceFiles } from "./workspace-search-model.js";
+import { isImeComposing } from "./keyboard-composition.js";
 
 export type WorkspaceSearchPhase =
   "idle" | "searching" | "complete" | "cancelled" | "error";
@@ -16,6 +24,7 @@ export interface WorkspaceDiscoveryProps {
   readonly workspace: OpenedWorkspace;
   readonly disabled: boolean;
   readonly searchAvailable: boolean;
+  readonly searchFocusRequest: number;
   readonly searchPhase: WorkspaceSearchPhase;
   readonly searchMatches: readonly WorkspaceSearchMatch[];
   readonly searchTruncated: boolean;
@@ -26,12 +35,14 @@ export interface WorkspaceDiscoveryProps {
     options: WorkspaceSearchOptions,
   ) => void;
   readonly onCancelSearch: () => void;
+  readonly onExitSearch: () => void;
 }
 
 export function WorkspaceDiscovery({
   workspace,
   disabled,
   searchAvailable,
+  searchFocusRequest,
   searchPhase,
   searchMatches,
   searchTruncated,
@@ -39,8 +50,24 @@ export function WorkspaceDiscovery({
   onOpenMatch,
   onStartSearch,
   onCancelSearch,
+  onExitSearch,
 }: WorkspaceDiscoveryProps) {
   const [mode, setMode] = useState<"quick" | "search" | null>(null);
+  const [lastSearchFocusRequest, setLastSearchFocusRequest] =
+    useState(searchFocusRequest);
+  if (lastSearchFocusRequest !== searchFocusRequest) {
+    setLastSearchFocusRequest(searchFocusRequest);
+    setMode("search");
+  }
+  const searchInput = useRef<HTMLInputElement>(null);
+  const quickButton = useRef<HTMLButtonElement>(null);
+  const searchResults = useRef<HTMLOListElement>(null);
+  useLayoutEffect(() => {
+    if (mode === "search") {
+      searchInput.current?.focus();
+      searchInput.current?.select();
+    }
+  }, [mode, searchFocusRequest]);
   const [quickQuery, setQuickQuery] = useState("");
   const [quickIndex, setQuickIndex] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
@@ -55,9 +82,11 @@ export function WorkspaceDiscovery({
   );
 
   function handleQuickKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (isImeComposing(event.nativeEvent)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       setMode(null);
+      quickButton.current?.focus();
       return;
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -88,10 +117,50 @@ export function WorkspaceDiscovery({
     onStartSearch(query, options);
   }
 
+  function handleSearchKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (isImeComposing(event.nativeEvent)) {
+      if (event.key === "Enter") event.preventDefault();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setMode(null);
+      onExitSearch();
+      return;
+    }
+    if (
+      (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
+    const results = Array.from(
+      searchResults.current?.querySelectorAll("button") ?? [],
+    );
+    if (results.length === 0) return;
+    const down = event.key === "ArrowDown";
+    if (event.target === searchInput.current) {
+      if (down) {
+        event.preventDefault();
+        results[0]?.focus();
+      }
+      return;
+    }
+    const index = results.findIndex((button) => button === event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    if (!down && index === 0) searchInput.current?.focus();
+    else results[index + (down ? 1 : -1)]?.focus();
+  }
+
   return (
     <div className="workspace-discovery">
       <div className="workspace-discovery-actions">
         <button
+          ref={quickButton}
           type="button"
           disabled={disabled}
           aria-pressed={mode === "quick"}
@@ -163,12 +232,16 @@ export function WorkspaceDiscovery({
         </section>
       ) : null}
       {mode === "search" ? (
-        <section className="workspace-discovery-panel" aria-label="全局搜索">
+        <section
+          className="workspace-discovery-panel"
+          aria-label="全局搜索"
+          onKeyDown={handleSearchKeyDown}
+        >
           <form onSubmit={submitSearch}>
             <label>
               <span>搜索工作区内容</span>
               <input
-                autoFocus
+                ref={searchInput}
                 required
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.currentTarget.value)}
@@ -242,7 +315,7 @@ export function WorkspaceDiscovery({
                     ? `找到 ${searchMatches.length} 处${searchTruncated ? "（已达到结果上限）" : ""}。`
                     : "输入内容后搜索授权工作区中的 Markdown 文件。"}
           </p>
-          <ol className="workspace-search-results">
+          <ol ref={searchResults} className="workspace-search-results">
             {searchMatches.map((match, index) => (
               <li
                 key={`${match.relativePath}:${match.line}:${match.column}:${index}`}

@@ -17,10 +17,10 @@ describe("MarkdownProfile", () => {
       ...markdownFeatureNames,
     ]);
     expect(
-      markdownFeatureNames.every((feature) =>
-        supportsMarkdownFeature(defaultMarkdownProfile, feature),
+      markdownFeatureNames.filter(
+        (feature) => !supportsMarkdownFeature(defaultMarkdownProfile, feature),
       ),
-    ).toBe(true);
+    ).toEqual(["scriptDelimiters"]);
   });
 
   it("creates immutable feature variants without changing the default", () => {

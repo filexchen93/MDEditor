@@ -21,14 +21,26 @@ export function createUntitledSession(id: string): DocumentSession {
 
 export function recordEdit(
   session: DocumentSession,
-  text: string,
+  change:
+    | string
+    | (Pick<DocumentSession, "hasFinalNewline"> & {
+        readonly atSavePoint?: boolean;
+      }),
 ): DocumentSession {
   if (session.readOnly) return session;
 
+  const revision = session.currentRevision + 1;
   return {
     ...session,
-    currentRevision: session.currentRevision + 1,
-    hasFinalNewline: text.endsWith("\n") || text.endsWith("\r"),
+    currentRevision: revision,
+    savedRevision:
+      typeof change !== "string" && change.atSavePoint === true
+        ? revision
+        : session.savedRevision,
+    hasFinalNewline:
+      typeof change === "string"
+        ? change.endsWith("\n") || change.endsWith("\r")
+        : change.hasFinalNewline,
   };
 }
 

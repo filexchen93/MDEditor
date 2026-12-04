@@ -1,13 +1,20 @@
 import {
   useEffect,
+  useLayoutEffect,
   useCallback,
   useMemo,
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type SyntheticEvent,
 } from "react";
+import {
+  prepareOpenLinkSync,
+  type OpenLinkSync,
+  type OpenLinkSyncContext,
+} from "./open-link-sync.js";
 
 import {
   createUntitledSession,
@@ -32,43 +39,106 @@ import {
   type WorkspaceSearchOptions,
   type WorkspaceDocumentMovePreview,
   type PandocStatus,
+  type DocxReferenceTemplate,
+  type ExportDocumentMetadata,
 } from "@mdeditor/document-session";
 import {
   createSourceEditor,
+  createSourceSavePoint,
+  readMarkdownHeadingLinks,
   deriveOutlineView,
+  deriveOutlineSectionMoves,
+  expandOutlineAncestors,
+  markdownLinkForOutlineHeading,
   MAX_CUSTOM_WORDS,
   normalizeCustomWord,
   parseCustomWords,
+  codeLanguageChoices,
+  codeIndentWidths,
+  parseCodeIndentWidth,
+  reusableCodeLanguage,
   type ComplexBlockRenderers,
   type DocumentStatistics,
   type EditorMode,
-  type MarkdownFormatCommand,
+  type EditorHistoryState,
+  type MarkdownFormattingContext,
   type OutlineItem,
+  type OutlineSectionTarget,
   type SourceEditor,
+  type SourceLineColumn,
+  type SourceLineColumnContext,
   type MarkdownImageTarget,
+  type MarkdownLinkTarget,
+  type MarkdownFootnoteTarget,
+  type MarkdownAlertTarget,
+  type MarkdownDocumentInformationTarget,
   type SourceScrollAnchor,
+  type SourceLinkLocationOptions,
+  type SourceSelectionMenuRequest,
+  type ClipboardCopyFormat,
+  type TableResizeTarget,
   type TableEditCommand,
+  type CodeFenceInfoTarget,
+  type CodeFenceRange,
+  type DiagramEditTarget,
+  type FormulaEditTarget,
+  type FormulaSource,
+  type DocumentSearchStatus,
 } from "@mdeditor/editor-core";
 import {
   compileDocumentCss,
   createDocxExportName,
   createHtmlExportName,
   createImageExportName,
+  createMarkdownProfile,
   createSafeHtmlDocument,
+  defaultMarkdownProfile,
   renderMarkdownToSafeHtml,
+  readDocumentInformation,
   resolveSafeHtmlImageSources,
   resolveSafeHtmlMathExpressions,
+  serializeSafeMathMl,
   resolveSafeHtmlMermaidDiagrams,
+  resolveSafeHtmlResources,
   type ExportTheme,
   type HtmlExportStyle,
 } from "@mdeditor/markdown";
 
-import { renderSafeHtmlToPng } from "./image-export.js";
+import { renderMermaidToPng, renderSafeHtmlToPng } from "./image-export.js";
+import { createPrintLayoutProbe, printSafeHtml } from "./print-export.js";
 import { prepareSafeHtmlForDocx } from "./docx-export.js";
 import { FeedbackControls } from "./feedback-controls.js";
 import { CommandPalette } from "./command-palette.js";
+import { QuickOpen } from "./quick-open.js";
+import { GoToLine } from "./go-to-line.js";
+import type { QuickOpenItem } from "./quick-open-model.js";
+import { isImeComposing } from "./keyboard-composition.js";
 import type { AppCommand } from "./command-model.js";
+import { describeUnavailableCommand } from "./command-availability.js";
 import { ImageOperations } from "./image-operations.js";
+import { DocumentInformationEditor } from "./document-information-editor.js";
+import { DocumentOutlineList } from "./document-outline-list.js";
+import { focusOutlineHeading } from "./outline-navigation.js";
+import { TextSnippetDialog } from "./text-snippet-dialog.js";
+import { SymbolPicker } from "./symbol-picker.js";
+import {
+  changeTextSnippets,
+  loadTextSnippets,
+  parseTextSnippets,
+  textSnippetLimits,
+  textSnippetsStorageKey,
+  type TextSnippet,
+} from "./text-snippets.js";
+import {
+  AlertEditor,
+  DiagramInsertion,
+  SourcePreviewEditor,
+  FootnoteEditor,
+  LinkEditor,
+  TableInsertion,
+  TableResizing,
+  CodeFenceLanguage,
+} from "./writing-insertions.js";
 import { PersonalDictionary } from "./personal-dictionary.js";
 import { SplitPreview } from "./split-preview.js";
 import { RenameDocument } from "./rename-document.js";
@@ -77,6 +147,48 @@ import {
   type DocumentTabAction,
 } from "./document-tab-menu.js";
 import { DocumentConflict } from "./document-conflict.js";
+import { EditorToolbar } from "./editor-toolbar.js";
+import {
+  fullscreenShortcut,
+  matchFullscreenShortcut,
+  useWindowFullscreen,
+  type WindowFullscreenAdapter,
+} from "./window-fullscreen.js";
+import { ToolbarCustomization } from "./toolbar-customization.js";
+import {
+  EditorSelectionMenu,
+  type EditorSelectionAction,
+} from "./editor-selection-menu.js";
+import {
+  createClipboardCommands,
+  imageExtensionByMime,
+  plainTextPasteAction,
+  readWritingClipboard,
+  readLinkAddressFromClipboard,
+  writeWritingClipboard,
+  writingClipboardActions,
+  type WritingClipboardAction,
+  formulaCopyActions,
+  type FormulaCopyFormat,
+  diagramImageActions,
+  type DiagramImageAction,
+} from "./clipboard-commands.js";
+import {
+  createFormattingCommands,
+  createTableCommands,
+  isHeadingAdjustmentAvailable,
+  inlineMathUnavailableReason,
+  tableFromTextUnavailableReason,
+  linkToolbarActions,
+  linkUnavailableReason,
+  removeLinkUnavailableReason,
+  type WritingFormatCommand,
+  type WritingLinkCommand,
+} from "./editor-toolbar-model.js";
+import { getShortcutKey, matchWritingShortcut } from "./format-shortcuts.js";
+import { ExportControls } from "./export-controls.js";
+import { SectionPlacementDialog } from "./section-placement-dialog.js";
+import { compareDocumentText, type DocumentDiffHunk } from "./document-diff.js";
 import {
   installDocumentTheme,
   installTrustedDocumentCss,
@@ -89,7 +201,7 @@ import {
   formatShortcut,
   hasShortcutConflict,
   loadAppSettings,
-  MAXIMUM_PRINT_TEMPLATE_CHARACTERS,
+  preferredCodeLanguage,
   matchShortcut,
   saveAppSettings,
   SHORTCUT_ACTIONS,
@@ -99,24 +211,84 @@ import {
   type ShortcutAction,
 } from "./settings.js";
 import {
+  createWritingFontCommands,
+  createWritingSpacingCommands,
+  createWritingViewCommands,
+  createWritingWidthCommands,
+  editorFontSize,
+  headingNavigationActions,
+  matchHeadingNavigationShortcut,
+  matchWritingFontShortcut,
+  matchWritingViewShortcut,
+  matchSelectionRevealShortcut,
+  nextWritingFontSize,
+  resolveWritingWidth,
+  resolveWritingSpacing,
+  writingLineHeights,
+  writingParagraphGaps,
+  writingSpacingFields,
+  writingSpacingPresets,
+  writingWhitespaceActions,
+  writingWidthPresets,
+  type WritingFontAction,
+  type WritingSpacing,
+  type WritingSpacingField,
+  type WritingViewMode,
+  type WritingWhitespaceMode,
+  type WritingWidth,
+} from "./writing-view-commands.js";
+import {
   createWorkspaceState,
   findWorkspaceTabByPath,
   getActiveWorkspaceTab,
   workspaceReducer,
 } from "./workspace.js";
-import { WorkspaceFiles } from "./workspace-files.js";
-import { documentPositionFromLineColumn } from "./workspace-search-model.js";
+import {
+  WorkspaceFiles,
+  type WorkspaceFilesHandle,
+} from "./workspace-files.js";
+import { rememberClosedFile } from "./closed-files.js";
+import {
+  type DocumentFindDirection,
+  getDocumentFindShortcutLabels,
+  matchDocumentFindShortcut,
+  matchDocumentNavigationShortcut,
+  getDocumentNavigationShortcutLabels,
+  getDocumentBoundaryShortcutLabels,
+} from "./document-navigation.js";
+import {
+  findWorkspaceDocumentEntry,
+  findWorkspaceLinkDocument,
+  relativeWorkspaceDocumentLink,
+  workspaceDocumentLinkLabel,
+  workspaceRelativeDocumentPath,
+  workspaceImageReferenceMatches,
+} from "./workspace-files-model.js";
+import {
+  documentPositionFromLineColumn,
+  isMarkdownPath,
+} from "./workspace-search-model.js";
 import type { WorkspaceSearchPhase } from "./workspace-discovery.js";
+import { EditMenu } from "./edit-menu.js";
 
 const shortcutNames: Readonly<Record<ShortcutAction, string>> = {
   newDocument: "新建",
   openDocument: "打开",
+  quickOpen: "快速打开",
+  workspaceSearch: "全局搜索",
+  jumpToLine: "跳转到行",
+  toggleWorkspaceFiles: "切换工作区文件",
+  reopenClosedFile: "重新打开关闭的文件",
+  closeDocument: "关闭当前文档",
   saveDocument: "保存",
   saveDocumentAs: "另存为",
   toggleMode: "切换模式",
   toggleOutline: "切换大纲",
   commandPalette: "命令面板",
+  copyMarkdown: "复制为 Markdown",
 };
+const noOutlineItems: readonly OutlineItem[] = [];
+const noCollapsedOutlineItems: ReadonlySet<number> = new Set();
 
 const WORKSPACE_IMAGE_EXTENSIONS = [
   ".avif",
@@ -149,84 +321,6 @@ function isWorkspaceMarkdownEntry(entry: WorkspaceEntry): boolean {
   );
 }
 
-const formattingActions: readonly {
-  readonly command: MarkdownFormatCommand;
-  readonly label: string;
-  readonly title: string;
-}[] = [
-  { command: "bold", label: "粗体", title: "粗体（Ctrl/⌘ B）" },
-  { command: "italic", label: "斜体", title: "斜体（Ctrl/⌘ I）" },
-  { command: "strikethrough", label: "删除线", title: "删除线" },
-  { command: "inlineCode", label: "行内代码", title: "行内代码" },
-  { command: "link", label: "链接", title: "链接（Ctrl/⌘ K）" },
-  { command: "heading1", label: "H1", title: "一级标题" },
-  { command: "heading2", label: "H2", title: "二级标题" },
-  { command: "heading3", label: "H3", title: "三级标题" },
-  { command: "blockquote", label: "引用", title: "引用块" },
-  { command: "bulletList", label: "项目列表", title: "无序列表" },
-  { command: "orderedList", label: "编号列表", title: "有序列表" },
-  { command: "codeBlock", label: "代码块", title: "围栏代码块" },
-  { command: "image", label: "图片", title: "插入图片" },
-  { command: "taskList", label: "任务", title: "插入任务" },
-  { command: "mathBlock", label: "数学块", title: "插入 KaTeX 数学块" },
-  { command: "horizontalRule", label: "分隔线", title: "插入水平线" },
-  { command: "toc", label: "目录", title: "插入目录" },
-  { command: "pageBreak", label: "分页", title: "插入打印分页标记" },
-  { command: "table", label: "表格", title: "插入表格" },
-];
-
-const quickFormattingCommands = new Set<MarkdownFormatCommand>([
-  "bold",
-  "italic",
-  "link",
-]);
-const quickFormattingActions = formattingActions.filter((action) =>
-  quickFormattingCommands.has(action.command),
-);
-const toolbarFormattingActions = [
-  ...quickFormattingActions,
-  ...(
-    [
-      "heading1",
-      "heading2",
-      "bulletList",
-      "orderedList",
-      "taskList",
-      "blockquote",
-      "codeBlock",
-      "image",
-      "table",
-      "inlineCode",
-      "strikethrough",
-      "heading3",
-    ] as const
-  ).map((command) => {
-    const action = formattingActions.find((item) => item.command === command);
-    if (action === undefined)
-      throw new Error(`Missing formatting action: ${command}`);
-    return action;
-  }),
-];
-const tableActions: readonly {
-  readonly command: TableEditCommand;
-  readonly label: string;
-}[] = [
-  { command: "addRowBefore", label: "上方插入行" },
-  { command: "addRowAfter", label: "下方插入行" },
-  { command: "deleteRow", label: "删除行" },
-  { command: "moveRowUp", label: "上移行" },
-  { command: "moveRowDown", label: "下移行" },
-  { command: "addColumnBefore", label: "左侧插入列" },
-  { command: "addColumnAfter", label: "右侧插入列" },
-  { command: "deleteColumn", label: "删除列" },
-  { command: "moveColumnLeft", label: "左移列" },
-  { command: "moveColumnRight", label: "右移列" },
-  { command: "alignDefault", label: "默认对齐" },
-  { command: "alignLeft", label: "左对齐" },
-  { command: "alignCenter", label: "居中对齐" },
-  { command: "alignRight", label: "右对齐" },
-];
-
 const complexRenderers: ComplexBlockRenderers = {
   katex: async (context) => {
     const { renderKatex } = await import("@mdeditor/renderers/katex");
@@ -237,14 +331,6 @@ const complexRenderers: ComplexBlockRenderers = {
     if (!context.signal.aborted) await renderMermaid(context);
   },
 };
-
-const imageExtensionByMime = new Map([
-  ["image/avif", "avif"],
-  ["image/gif", "gif"],
-  ["image/jpeg", "jpg"],
-  ["image/png", "png"],
-  ["image/webp", "webp"],
-]);
 
 function importedImageFileName(file: File, index: number): string {
   const extension =
@@ -275,6 +361,11 @@ function isRelativeLocalImageSource(source: string): boolean {
 }
 
 const emptyDocumentHint = "输入 Markdown，例如：# 标题";
+const typoraScriptProfile = createMarkdownProfile({ scriptDelimiters: true });
+
+function writingMarkdownProfile(scriptDelimiters: boolean) {
+  return scriptDelimiters ? typoraScriptProfile : defaultMarkdownProfile;
+}
 
 const initialDocument: DecodedDocument = {
   text: "",
@@ -283,6 +374,7 @@ const initialDocument: DecodedDocument = {
 
 export interface AppShellProps {
   readonly documentAdapter?: DocumentAdapter;
+  readonly windowFullscreen?: WindowFullscreenAdapter;
   readonly confirmAction?: (message: string) => boolean | Promise<boolean>;
   readonly appVersion?: string;
 }
@@ -299,6 +391,10 @@ interface WorkspaceEditor {
 function getDocumentName(path: string | null): string {
   if (path === null) return "未命名";
   return path.split(/[\\/]/).at(-1) || path;
+}
+
+function displayLocalPath(path: string): string {
+  return path.replace(/^\\\\\?\\UNC\\/iu, "\\\\").replace(/^\\\\\?\\/u, "");
 }
 
 function getErrorMessage(error: unknown): string {
@@ -323,11 +419,28 @@ function pathIsWithinWorkspaceEntry(
   return candidate === entry || candidate.startsWith(`${entry}/`);
 }
 
-function resolveExportTheme(theme: AppSettings["theme"]): ExportTheme {
-  if (theme !== "system") return theme;
+function getSystemExportTheme(): ExportTheme {
   return window.matchMedia("(prefers-color-scheme: dark)").matches
     ? "dark"
     : "paper";
+}
+
+function subscribeSystemTheme(onChange: () => void): () => void {
+  const preference = window.matchMedia("(prefers-color-scheme: dark)");
+  preference.addEventListener("change", onChange);
+  return () => preference.removeEventListener("change", onChange);
+}
+
+const compactWorkspaceQuery = "(max-width: 640px)";
+
+function getCompactWorkspace(): boolean {
+  return window.matchMedia(compactWorkspaceQuery).matches;
+}
+
+function subscribeCompactWorkspace(onChange: () => void): () => void {
+  const media = window.matchMedia(compactWorkspaceQuery);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
 }
 
 function downloadHtml(html: string, suggestedName: string): void {
@@ -360,57 +473,102 @@ function downloadPng(bytes: Uint8Array, suggestedName: string): void {
   URL.revokeObjectURL(url);
 }
 
-function printHtml(html: string): void {
-  const frame = document.createElement("iframe");
-  frame.className = "document-print-frame";
-  frame.title = "打印文档";
-  frame.setAttribute("aria-hidden", "true");
-  // `window.print()` is blocked by the sandboxed-modals flag unless the
-  // iframe explicitly opts in. Scripts remain disabled, and the exported
-  // document also carries a restrictive CSP.
-  frame.setAttribute("sandbox", "allow-modals allow-same-origin");
-  frame.addEventListener(
-    "load",
-    () => {
-      const printWindow = frame.contentWindow;
-      if (printWindow === null) {
-        frame.remove();
-        return;
-      }
-      const cleanup = () => frame.remove();
-      printWindow.addEventListener("afterprint", cleanup, { once: true });
-      window.setTimeout(cleanup, 60_000);
-      printWindow.focus();
-      printWindow.print();
-    },
-    { once: true },
-  );
-  frame.srcdoc = html;
-  document.body.append(frame);
+function documentSearchFeedback(
+  status: DocumentSearchStatus | undefined,
+): string {
+  switch (status?.kind) {
+    case "invalid":
+      return "正则表达式无效";
+    case "pending":
+      return "正在统计…";
+    case "unavailable":
+      return "暂无法统计匹配数";
+    case "matches": {
+      if (!status.total) return "无匹配";
+      const total =
+        status.total.toLocaleString("zh-CN") + (status.truncated ? "+" : "");
+      return status.active === null
+        ? `共 ${total} 处`
+        : `第 ${status.active} / ${total} 处`;
+    }
+    default:
+      return "";
+  }
+}
+
+type LinkLocation = {
+  readonly documentId: string;
+  readonly owner: SourceEditor;
+  readonly position: ReturnType<SourceEditor["captureLinkLocation"]>;
+};
+type LinkJump = {
+  readonly origin: LinkLocation;
+  readonly destination: LinkLocation;
+};
+type LinkDirection = "back" | "forward";
+
+function disposeLinkJump({ origin, destination }: LinkJump) {
+  origin.position.dispose();
+  destination.position.dispose();
+}
+
+function linkLocationInDirection(jump: LinkJump, direction: LinkDirection) {
+  return direction === "back" ? jump.origin : jump.destination;
 }
 
 export function AppShell({
   documentAdapter,
+  windowFullscreen,
   confirmAction = confirmInBrowser,
   appVersion = "开发版",
 }: AppShellProps) {
   const editorHost = useRef<HTMLDivElement>(null);
+  const editorToolbar = useRef<HTMLDivElement>(null);
+  const splitPreviewPane = useRef<HTMLElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const replacementInput = useRef<HTMLInputElement>(null);
   const splitExportRef = useRef<() => Promise<string>>(() =>
     Promise.resolve(""),
   );
   const documentThemeInput = useRef<HTMLInputElement>(null);
   const trustedDocumentCssInput = useRef<HTMLInputElement>(null);
   const editor = useRef<SourceEditor | null>(null);
+  const copyRequestId = useRef(0);
+  const diagramSaveRequestId = useRef(0);
   const editors = useRef(new Map<string, WorkspaceEditor>());
   const pendingTabFocusId = useRef<string | null>(null);
   const pendingReveal = useRef<{
     readonly documentId: string;
-    readonly position?: number;
-    readonly fragment?: string;
+    readonly position: number;
+  } | null>(null);
+  const readyPositionReveal = useRef<{
+    readonly editor: SourceEditor;
+    readonly host: HTMLElement;
+    readonly position: number;
   } | null>(null);
   const activeWorkspaceSearch = useRef<string | null>(null);
   const linkNavigationBusy = useRef(false);
+  const linkHistory = useRef<Record<LinkDirection, LinkJump[]>>({
+    back: [],
+    forward: [],
+  });
+  const pendingLinkJump = useRef<{
+    readonly origin: LinkLocation | null;
+    readonly documentId: string;
+    readonly fragment: string | null;
+  } | null>(null);
+  const finishLinkJumpRef = useRef(finishLinkJump);
+  const pendingLinkRestore = useRef<{
+    readonly location: LinkLocation;
+    readonly direction: LinkDirection;
+  } | null>(null);
+  const restoreLinkLocationRef = useRef(restoreLinkLocation);
+  const [, refreshLinkHistory] = useState(0);
+  const [previewLinkReturn, setPreviewLinkReturn] = useState<{
+    readonly documentId: string;
+    readonly anchor: SourceScrollAnchor;
+  } | null>(null);
+  const headingNavigationRequest = useRef(0);
   const imageImportBusy = useRef(false);
   const nativeImageDropQueue = useRef<Promise<void>>(Promise.resolve());
   const activateMarkdownLinkRef = useRef(activateMarkdownLink);
@@ -423,7 +581,8 @@ export function AppShell({
   const pendingPositions = useRef(
     new Map<string, ApplicationDocumentPosition>(),
   );
-  const applicationSessionWritable = useRef(false);
+  const [applicationSessionWritable, setApplicationSessionWritable] =
+    useState(false);
   const applicationSessionOperations = useRef<Promise<void>>(Promise.resolve());
   const lastApplicationSessionSignature = useRef<string | null>(null);
   const recoveryCheckStarted = useRef(false);
@@ -433,6 +592,7 @@ export function AppShell({
   >(() => {});
   const recoveryWritable = useRef(documentAdapter === undefined);
   const recoveryOperations = useRef<Promise<void>>(Promise.resolve());
+  const recoveryWritePending = useRef(false);
   const lastRecoverySignature = useRef<string | null>(null);
   const autoSavePausedDocuments = useRef(new Set<string>());
   const autoSaveInFlight = useRef(false);
@@ -442,6 +602,14 @@ export function AppShell({
     createWorkspaceState,
   );
   const workspaceRef = useRef(workspace);
+  const pendingDocumentCloses = useRef(new Set<string>());
+  const closingFileReleases = useRef(new Map<string, Promise<void>>());
+  const [closedFilePaths, setClosedFilePaths] = useState<readonly string[]>([]);
+  const closedFilePathsRef = useRef(closedFilePaths);
+  function updateClosedFilePaths(paths: readonly string[]) {
+    closedFilePathsRef.current = paths;
+    setClosedFilePaths(paths);
+  }
   const [standbyDocumentId, setStandbyDocumentId] = useState<string | null>(
     initialDocument.session.id,
   );
@@ -457,9 +625,34 @@ export function AppShell({
   >(() => (documentAdapter === undefined ? "ready" : "checking"));
   const recoveryReady = recoveryStatus !== "checking";
   const [recentDocuments, setRecentDocuments] = useState<readonly string[]>([]);
+  const [recentWorkspaces, setRecentWorkspaces] = useState<readonly string[]>(
+    [],
+  );
   const [folderWorkspace, setFolderWorkspace] =
     useState<OpenedWorkspace | null>(null);
   const folderWorkspaceRef = useRef(folderWorkspace);
+  const workspaceFileTree = useRef<WorkspaceFilesHandle>(null);
+  const compactWorkspace = useSyncExternalStore(
+    subscribeCompactWorkspace,
+    getCompactWorkspace,
+  );
+  const [workspaceFilesVisibility, setWorkspaceFilesVisibility] = useState<
+    "visible" | "hidden" | "collapsed-on-compact"
+  >("visible");
+  const workspaceFilesHidden =
+    workspaceFilesVisibility === "hidden" ||
+    (compactWorkspace && workspaceFilesVisibility === "collapsed-on-compact");
+  const workspaceFilesOverlayOpen =
+    compactWorkspace && folderWorkspace !== null && !workspaceFilesHidden;
+  const focusWorkspaceFiles = useRef(false);
+  useLayoutEffect(() => {
+    if (!workspaceFilesHidden && focusWorkspaceFiles.current) {
+      focusWorkspaceFiles.current = false;
+      document.getElementById("workspace-files")?.focus();
+    }
+  }, [folderWorkspace?.root, workspaceFilesHidden]);
+  const [workspaceSearchFocusRequest, setWorkspaceSearchFocusRequest] =
+    useState(0);
   const [workspaceSearchAvailable, setWorkspaceSearchAvailable] =
     useState(false);
   const [workspaceSearchState, setWorkspaceSearchState] = useState<{
@@ -469,6 +662,27 @@ export function AppShell({
   }>({ phase: "idle", matches: [], truncated: false });
   const folderWorkspaceRoot = folderWorkspace?.root ?? null;
   const [settings, setSettings] = useState(loadAppSettings);
+  const resolvedCodeLanguage = preferredCodeLanguage(settings);
+  const rememberCodeLanguageRef = useRef<(info: string) => void>(() => {});
+  const [textSnippets, setTextSnippets] = useState(loadTextSnippets);
+  useEffect(() => {
+    const read = (event: StorageEvent) => {
+      if (event.key === textSnippetsStorageKey || event.key === null)
+        setTextSnippets(loadTextSnippets());
+    };
+    window.addEventListener("storage", read);
+    return () => window.removeEventListener("storage", read);
+  }, []);
+  const systemExportTheme = useSyncExternalStore(
+    subscribeSystemTheme,
+    getSystemExportTheme,
+  );
+  const exportTheme =
+    settings.theme === "system" ? systemExportTheme : settings.theme;
+  const reservedWritingShortcuts = useMemo(
+    () => Object.values(settings.shortcuts),
+    [settings.shortcuts],
+  );
   const [settingsSection, setSettingsSection] = useState<
     "appearance" | "writing" | "shortcuts" | "about"
   >("appearance");
@@ -477,22 +691,51 @@ export function AppShell({
   );
   const [trustedCssAcknowledged, setTrustedCssAcknowledged] = useState(false);
   const [editorMode, setEditorMode] = useState<EditorMode>("hybrid");
+  const contextSelectionIntent = useRef(0);
   const [viewLayout, setViewLayout] = useState<"single" | "split">("single");
   const viewLayoutRef = useRef(viewLayout);
-  useEffect(() => {
+  const pendingLayoutAnchor = useRef<{
+    readonly editor: SourceEditor;
+    readonly anchor: SourceScrollAnchor;
+  } | null>(null);
+  useLayoutEffect(() => {
     viewLayoutRef.current = viewLayout;
+    const pending = pendingLayoutAnchor.current;
+    pendingLayoutAnchor.current = null;
+    if (pending !== null && pending.editor === editor.current)
+      pending.editor.scrollToAnchor(pending.anchor);
   }, [viewLayout]);
-  const changeViewLayout = useCallback((next: "single" | "split") => {
-    const sourceEditor = editor.current;
-    const anchor = sourceEditor?.getScrollAnchor();
-    setViewLayout(next);
-    if (anchor !== undefined)
-      window.requestAnimationFrame(() =>
-        window.requestAnimationFrame(() =>
-          sourceEditor?.scrollToAnchor(anchor),
-        ),
-      );
-  }, []);
+  const changeViewLayout = useCallback(
+    (next: "single" | "split") => {
+      if (next === viewLayoutRef.current) return;
+      contextSelectionIntent.current++;
+      const sourceEditor = editor.current;
+      const reveal = readyPositionReveal.current;
+      const selection = sourceEditor?.getSelection();
+      const keepReveal =
+        reveal !== null &&
+        reveal.editor === sourceEditor &&
+        selection?.anchor === reveal.position &&
+        selection.head === reveal.position &&
+        reveal.host.contains(document.activeElement);
+      const anchor = keepReveal ? undefined : sourceEditor?.getScrollAnchor();
+      pendingLayoutAnchor.current =
+        sourceEditor !== null && anchor !== undefined
+          ? { editor: sourceEditor, anchor }
+          : null;
+      viewLayoutRef.current = next;
+      setViewLayout(next);
+      // React can batch a round trip back to its existing layout. A command may
+      // already have applied the intermediate editor mode in the same task.
+      if (next === viewLayout) {
+        pendingLayoutAnchor.current = null;
+        sourceEditor?.setMode(
+          next === "split" ? "source" : editorModeRef.current,
+        );
+      }
+    },
+    [viewLayout],
+  );
   const [splitPreviewHtml, setSplitPreviewHtml] = useState("");
   const [splitPreviewIdentity, setSplitPreviewIdentity] = useState<{
     documentId: string;
@@ -503,6 +746,22 @@ export function AppShell({
   );
   const getSourceEditor = useCallback(() => editor.current, []);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [toolbarCustomizationOpen, setToolbarCustomizationOpen] =
+    useState(false);
+  const [quickOpenVisible, setQuickOpenVisible] = useState(false);
+  const [lineJump, setLineJump] = useState<{
+    readonly documentId: string;
+    readonly initial: SourceLineColumnContext;
+  } | null>(null);
+  const quickOpenReturnFocus = useRef<HTMLElement | null>(null);
+  const closeQuickOpen = useCallback(() => {
+    setQuickOpenVisible(false);
+    const previous = quickOpenReturnFocus.current;
+    quickOpenReturnFocus.current = null;
+    if (previous?.isConnected && previous.getClientRects().length > 0)
+      previous.focus();
+    else editor.current?.focus();
+  }, []);
   const [renameDocumentTarget, setRenameDocumentTarget] = useState<{
     documentId: string;
     path: string;
@@ -515,6 +774,29 @@ export function AppShell({
     x: number;
     y: number;
   } | null>(null);
+  type SelectionMenu = SourceSelectionMenuRequest & {
+    readonly documentId: string;
+    readonly owner: SourceEditor;
+  };
+  const [selectionMenu, setSelectionMenu] = useState<SelectionMenu | null>(
+    null,
+  );
+  const selectionMenuRef = useRef<SelectionMenu | null>(null);
+  const selectionMenuEpoch = useRef(0);
+  const closeSelectionMenu = useCallback((restoreFocus: boolean) => {
+    const current = selectionMenuRef.current;
+    selectionMenuRef.current = null;
+    setSelectionMenu(null);
+    if (
+      restoreFocus &&
+      current?.isCurrent() &&
+      editor.current === current.owner
+    ) {
+      const trigger = current.table?.keyboardTrigger;
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+      else current.owner.focus();
+    }
+  }, []);
   const [documentConflicts, setDocumentConflicts] = useState<
     Record<string, { path: string; message: string }>
   >({});
@@ -533,44 +815,545 @@ export function AppShell({
     documentId: string;
     target: MarkdownImageTarget;
   } | null>(null);
+  const [writingInsertion, setWritingInsertion] = useState<{
+    documentId: string;
+    editor: SourceEditor;
+    text: string;
+    selection: { anchor: number; head: number };
+    link: MarkdownLinkTarget | null;
+    clipboardLinkAddress?: Promise<string | null>;
+    footnote: MarkdownFootnoteTarget | null;
+    initiallyReuseFootnote: boolean;
+    alert: MarkdownAlertTarget | null;
+    information: MarkdownDocumentInformationTarget | null;
+    tableResize: TableResizeTarget | null;
+    codeLanguage: CodeFenceInfoTarget | null;
+    diagramEdit: DiagramEditTarget | null;
+    formulaEdit: FormulaEditTarget | null;
+    kind:
+      | "link"
+      | "table"
+      | "diagram"
+      | "diagramEdit"
+      | "formulaEdit"
+      | "alert"
+      | "footnote"
+      | "documentInfo"
+      | "tableResize"
+      | "codeLanguage"
+      | "textSnippets"
+      | "writingSymbols";
+  } | null>(null);
+  const [sectionPlacement, setSectionPlacement] = useState<{
+    documentId: string;
+    editor: SourceEditor;
+    items: readonly OutlineItem[];
+    source: OutlineItem;
+    targets: readonly OutlineSectionTarget[];
+    trigger: HTMLButtonElement | null;
+  } | null>(null);
+  const tableResizeRequestRef = useRef<
+    (documentId: string, owner: SourceEditor) => void
+  >(() => {});
+  const codeLanguageRequestRef = useRef<
+    (documentId: string, owner: SourceEditor, range: CodeFenceRange) => void
+  >(() => {});
+  const editLinkRequestRef = useRef<
+    (
+      documentId: string,
+      owner: SourceEditor,
+      target: MarkdownLinkTarget,
+    ) => void
+  >(() => {});
   const addCustomWordRef = useRef<(word: string) => boolean>(() => false);
+  const handleAddCustomWord = useCallback((word: string) => {
+    addCustomWordRef.current(word);
+  }, []);
   const [splitPreviewError, setSplitPreviewError] = useState<string | null>(
     null,
   );
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchFocusRequest, setSearchFocusRequest] = useState<{
+    field: "find" | "replace";
+  } | null>(null);
+  const searchOpen = searchFocusRequest !== null;
+  const replaceOpen = searchFocusRequest?.field === "replace";
   const [searchQuery, setSearchQuery] = useState("");
   const [replacement, setReplacement] = useState("");
+  const [searchStatus, setSearchStatus] = useState<{
+    documentId: string;
+    status: DocumentSearchStatus;
+    scoped: boolean;
+  } | null>(null);
   const [searchOptions, setSearchOptions] = useState({
     caseSensitive: false,
     wholeWord: false,
     regularExpression: false,
+    literalSelection: false,
   });
+  const openDocumentSearch = useCallback(
+    (field: "find" | "replace" = "find", fromSelection = false) => {
+      const selected = fromSelection
+        ? editor.current?.getSearchSelection()
+        : null;
+      if (selected) {
+        setSearchQuery(selected);
+        setSearchOptions((options) => ({
+          ...options,
+          wholeWord: false,
+          regularExpression: false,
+          literalSelection: true,
+        }));
+      }
+      // A new request must focus the field even when the panel is already open.
+      setSearchFocusRequest({ field });
+    },
+    [],
+  );
+  const closeDocumentSearch = useCallback(() => {
+    setSearchFocusRequest(null);
+    setSearchStatus(null);
+    editor.current?.focus();
+  }, []);
   const settingsRef = useRef(settings);
   const editorModeRef = useRef(editorMode);
+  const changeEditorMode = useCallback(
+    (mode: EditorMode) => {
+      if (mode !== editorModeRef.current) contextSelectionIntent.current++;
+      editorModeRef.current = mode;
+      setEditorMode(mode);
+      if (mode === editorMode)
+        editor.current?.setMode(
+          viewLayoutRef.current === "split" ? "source" : mode,
+        );
+      const reveal = readyPositionReveal.current;
+      const selection = reveal?.editor.getSelection();
+      if (
+        reveal !== null &&
+        reveal.editor === editor.current &&
+        selection?.anchor === reveal.position &&
+        selection.head === reveal.position &&
+        reveal.host.contains(document.activeElement)
+      ) {
+        if (pendingLayoutAnchor.current?.editor === reveal.editor)
+          pendingLayoutAnchor.current = null;
+        // A mode chosen in the same task must keep the pending position reveal,
+        // including when React batches a switch back to its existing mode value.
+        reveal.editor.setMode(mode);
+        reveal.editor.revealPosition(reveal.position);
+      }
+    },
+    [editorMode],
+  );
   const [outlineOpen, setOutlineOpen] = useState(false);
-  const [outlineLoading, setOutlineLoading] = useState(false);
-  const [outlineItems, setOutlineItems] = useState<readonly OutlineItem[]>([]);
-  const [outlineFilter, setOutlineFilter] = useState("");
-  const [collapsedOutlineState, setCollapsedOutlineState] = useState<{
+  const outlineVisible =
+    outlineOpen &&
+    (!compactWorkspace || folderWorkspaceRoot === null || workspaceFilesHidden);
+  const showOutline = useCallback(() => {
+    if (compactWorkspace && folderWorkspaceRoot !== null) {
+      setWorkspaceFilesVisibility((visibility) =>
+        visibility === "hidden" ? visibility : "collapsed-on-compact",
+      );
+    }
+    setOutlineOpen(true);
+  }, [compactWorkspace, folderWorkspaceRoot]);
+  const toggleOutline = useCallback(() => {
+    if (outlineVisible) setOutlineOpen(false);
+    else showOutline();
+  }, [outlineVisible, showOutline]);
+  const outlinePanel = useRef<HTMLElement>(null);
+  const outlineMarkedHeading = useRef<HTMLElement | null>(null);
+  const [outlineState, setOutlineState] = useState<{
     readonly documentId: string;
-    readonly items: ReadonlySet<number>;
-  }>(() => ({ documentId: initialDocument.session.id, items: new Set() }));
+    readonly items: readonly OutlineItem[];
+    readonly current: OutlineItem | null;
+    readonly collapsed: ReadonlySet<number>;
+  } | null>(null);
+  const [pendingOutlineReveal, setPendingOutlineReveal] = useState<{
+    readonly documentId: string;
+    readonly editor: SourceEditor;
+  } | null>(null);
+  const [outlineFilter, setOutlineFilter] = useState("");
   const [statisticsState, setStatisticsState] = useState<{
     readonly documentId: string;
     readonly statistics: DocumentStatistics;
   } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [toolbarFocusIndex, setToolbarFocusIndex] = useState(0);
-  const [visibleToolbarActions, setVisibleToolbarActions] = useState(3);
-  const toolbarRef = useRef<HTMLDivElement>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const [formattingState, setFormattingState] = useState<{
+    readonly documentId: string;
+    readonly context: MarkdownFormattingContext;
+    readonly hasLinkDestination: boolean;
+    readonly hasRemovableLink: boolean;
+  } | null>(null);
+  const [historyState, setHistoryState] = useState<{
+    readonly documentId: string;
+    readonly history: EditorHistoryState;
+  } | null>(null);
+  const [notice, setNotice] = useState<
+    | string
+    | {
+        readonly documentId: string;
+        readonly revision: number;
+        readonly path: string;
+        readonly diskFingerprint: string;
+      }
+    | null
+  >(null);
+  const onFullscreenError = useCallback((error: unknown) => {
+    setNotice(`切换全屏失败：${getErrorMessage(error)}`);
+  }, []);
+  const {
+    active: fullscreen,
+    changing: changingFullscreen,
+    supported: fullscreenSupported,
+    toggle: toggleFullscreen,
+  } = useWindowFullscreen(windowFullscreen, onFullscreenError);
+  const focusEditorToolbar = useCallback(() => {
+    const toolbar = editorToolbar.current;
+    if (!toolbar || toolbar.contains(document.activeElement)) return;
+    toolbar
+      .querySelector<HTMLElement>('[data-toolbar-index][tabindex="0"]')
+      ?.focus();
+  }, []);
+  const focusSplitPreview = useCallback(() => {
+    splitPreviewPane.current
+      ?.querySelector("iframe")
+      ?.focus({ preventScroll: true });
+  }, []);
+  const focusEditor = useCallback(() => editor.current?.focus(), []);
+  const isWorkspaceLinkAddress = useCallback(
+    (documentId: string, address: string) => {
+      const workspace = folderWorkspaceRef.current;
+      if (workspace === null) return false;
+      const tab = workspaceRef.current.tabs.find(({ id }) => id === documentId);
+      const source = findWorkspaceDocumentEntry(
+        workspace,
+        tab?.session.path ?? null,
+      );
+      return (
+        source !== undefined &&
+        findWorkspaceLinkDocument(workspace, source.relativePath, address) !==
+          undefined
+      );
+    },
+    [],
+  );
+  const captureLinkLocation = useCallback(
+    (
+      documentId: string,
+      options?: SourceLinkLocationOptions,
+    ): LinkLocation | null => {
+      const owner = editors.current.get(documentId)?.editor;
+      return owner && workspaceRef.current.activeId === documentId
+        ? {
+            documentId,
+            owner,
+            position: owner.captureLinkLocation(options),
+          }
+        : null;
+    },
+    [],
+  );
+  const loadWorkspaceHeadings = useCallback(
+    async (
+      root: string,
+      relativePath: string,
+      stillWanted: () => boolean,
+      currentFragment?: string,
+    ) => {
+      const source = editor.current;
+      const activeId = workspaceRef.current.activeId;
+      const profile = writingMarkdownProfile(
+        settingsRef.current.scriptDelimiters,
+      );
+      const isCurrentContext = () =>
+        editor.current === source &&
+        workspaceRef.current.activeId === activeId &&
+        folderWorkspaceRef.current?.root === root &&
+        profile ===
+          writingMarkdownProfile(settingsRef.current.scriptDelimiters);
+      const isCurrent = () => stillWanted() && isCurrentContext();
+      async function readTargetText() {
+        const tab = workspaceRef.current.tabs.find(
+          ({ session }) =>
+            workspaceRelativeDocumentPath(root, session.path) === relativePath,
+        );
+        if (tab) {
+          const draft =
+            editors.current.get(tab.id)?.editor.getText() ??
+            pendingTexts.current.get(tab.id);
+          if (draft !== undefined) return normalizeLineEndings(draft, "\n");
+        }
+        if (!documentAdapter) return null;
+        const opened = await documentAdapter.readWorkspaceDocument(
+          root,
+          relativePath,
+        );
+        return normalizeLineEndings(
+          decodeDocument(opened.bytes, {
+            id: "workspace-heading",
+            path: opened.path,
+          }).text,
+          "\n",
+        );
+      }
+      if (!source || !isCurrent()) return null;
+      const text = await readTargetText();
+      if (text === null || !isCurrent()) return null;
+      const headings = await readMarkdownHeadingLinks(
+        text,
+        profile,
+        isCurrent,
+        currentFragment,
+      );
+      if (headings === null || !isCurrent()) return null;
+      const confirm = async (wanted: () => boolean) => {
+        // The picker unmounts after a choice, so confirmation has its own lifetime.
+        const valid = () => wanted() && !busyRef.current && isCurrentContext();
+        if (!valid()) return false;
+        return (await readTargetText()) === text && valid();
+      };
+      return headings.map((heading) => ({ ...heading, confirm }));
+    },
+    [documentAdapter],
+  );
+  const hasLinkLocation = useCallback(
+    ({ documentId, owner }: LinkLocation) =>
+      workspaceRef.current.tabs.some(({ id }) => id === documentId) &&
+      editors.current.get(documentId)?.editor === owner,
+    [],
+  );
+  const rememberLinkJump = useCallback(
+    (origin: LinkLocation | null, destination: LinkLocation | null) => {
+      if (!origin || !destination || !hasLinkLocation(origin)) {
+        origin?.position.dispose();
+        destination?.position.dispose();
+        return;
+      }
+      const { back, forward } = linkHistory.current;
+      for (const jump of forward.splice(0)) disposeLinkJump(jump);
+      back.push({ origin, destination });
+      const expired = back.length > 32 ? back.shift() : undefined;
+      if (expired) disposeLinkJump(expired);
+      refreshLinkHistory((version) => version + 1);
+    },
+    [hasLinkLocation],
+  );
+  const rememberPreviewLinkJump = useCallback(
+    (
+      documentId: string,
+      origin: SourceScrollAnchor,
+      destination: SourceScrollAnchor,
+    ) => {
+      rememberLinkJump(
+        captureLinkLocation(documentId, { preview: origin }),
+        captureLinkLocation(documentId, { preview: destination }),
+      );
+    },
+    [captureLinkLocation, rememberLinkJump],
+  );
+  const clearPreviewLinkReturn = useCallback((anchor: SourceScrollAnchor) => {
+    setPreviewLinkReturn((pending) =>
+      pending?.anchor === anchor ? null : pending,
+    );
+  }, []);
+  const openPreviewLink = useCallback(
+    (documentId: string, target: string, anchor?: SourceScrollAnchor) => {
+      if (
+        workspaceRef.current.activeId === documentId &&
+        !busyRef.current &&
+        !editor.current?.isComposing() &&
+        !document.querySelector("dialog[open]")
+      )
+        void activateMarkdownLinkRef.current(documentId, target, anchor);
+    },
+    [],
+  );
+  const handleViewKey = useCallback(
+    (event: KeyboardEvent, fromPreview = false) => {
+      if (
+        (event.key === "F10" ||
+          (event.key === "F6" &&
+            splitPreviewPane.current?.querySelector("iframe"))) &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        (fromPreview ||
+          (event.target instanceof HTMLElement &&
+            event.target.closest(
+              ".editor-document-host, .editor-toolbar, .split-preview",
+            ))) &&
+        !isImeComposing(event) &&
+        !editor.current?.isComposing() &&
+        !document.querySelector("dialog[open]")
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) {
+          if (event.key === "F10") focusEditorToolbar();
+          else if (
+            fromPreview ||
+            (event.target instanceof HTMLElement &&
+              event.target.closest(".split-preview"))
+          )
+            focusEditor();
+          else focusSplitPreview();
+        }
+        return true;
+      }
+      if (!fullscreenSupported || !matchFullscreenShortcut(event)) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      if (
+        !event.repeat &&
+        !isImeComposing(event) &&
+        !editor.current?.isComposing() &&
+        !document.querySelector("dialog[open]")
+      )
+        void toggleFullscreen();
+      return true;
+    },
+    [
+      focusEditor,
+      focusEditorToolbar,
+      focusSplitPreview,
+      fullscreenSupported,
+      toggleFullscreen,
+    ],
+  );
   const [pandocStatus, setPandocStatus] = useState<PandocStatus | null>(null);
+  const [docxReference, setDocxReference] =
+    useState<DocxReferenceTemplate | null>(null);
+  const [docxReferenceLoading, setDocxReferenceLoading] = useState(false);
+  const [docxReferenceError, setDocxReferenceError] = useState<string | null>(
+    null,
+  );
   const activeTab = getActiveWorkspaceTab(workspace);
   const activeDocumentId = activeTab.id;
+  const hasSplitPreview =
+    viewLayout === "split" &&
+    splitPreviewError === null &&
+    splitPreviewHtml !== "" &&
+    splitPreviewIdentity?.documentId === activeDocumentId;
+  const canMoveInLinkHistory = (direction: LinkDirection) =>
+    !busy &&
+    recoveryReady &&
+    linkHistory.current[direction].some((jump) => {
+      const { documentId, owner } = linkLocationInDirection(jump, direction);
+      return (
+        workspace.tabs.some(({ id }) => id === documentId) &&
+        editors.current.get(documentId)?.editor === owner
+      );
+    });
+  const canReturnFromLink = canMoveInLinkHistory("back");
+  const canGoForwardToLink = canMoveInLinkHistory("forward");
+  useEffect(() => {
+    setPreviewLinkReturn((pending) =>
+      viewLayout === "split" && pending?.documentId === activeDocumentId
+        ? pending
+        : null,
+    );
+  }, [activeDocumentId, viewLayout]);
+
+  function restoreLinkLocation(
+    location: LinkLocation,
+    direction: LinkDirection,
+  ) {
+    headingNavigationRequest.current++;
+    pendingReveal.current = null;
+    readyPositionReveal.current = null;
+    pendingPositions.current.delete(location.documentId);
+    const anchor = location.position.restore();
+    if (anchor !== undefined) {
+      changeViewLayout("split");
+      changeEditorMode("source");
+      pendingLayoutAnchor.current = null;
+      setPreviewLinkReturn({ documentId: location.documentId, anchor });
+    } else setPreviewLinkReturn(null);
+    setNotice(direction === "back" ? "已返回链接来源。" : "已前往链接目的地。");
+  }
+  useLayoutEffect(() => {
+    restoreLinkLocationRef.current = restoreLinkLocation;
+    finishLinkJumpRef.current = finishLinkJump;
+  });
+
+  function moveInLinkHistory(direction: LinkDirection) {
+    if (
+      !recoveryReady ||
+      busyRef.current ||
+      linkNavigationBusy.current ||
+      pendingLinkJump.current !== null ||
+      pendingLinkRestore.current !== null ||
+      editor.current?.isComposing()
+    )
+      return;
+    const history = linkHistory.current[direction];
+    let jump = history.pop();
+    while (jump && !hasLinkLocation(linkLocationInDirection(jump, direction))) {
+      disposeLinkJump(jump);
+      jump = history.pop();
+    }
+    refreshLinkHistory((version) => version + 1);
+    if (!jump) return;
+    linkHistory.current[direction === "back" ? "forward" : "back"].push(jump);
+    const location = linkLocationInDirection(jump, direction);
+    if (workspaceRef.current.activeId === location.documentId)
+      restoreLinkLocation(location, direction);
+    else {
+      pendingLinkRestore.current = { location, direction };
+      dispatchWorkspace({ type: "activate", id: location.documentId });
+    }
+  }
+  const returnFromLink = () => moveInLinkHistory("back");
+  const goForwardToLink = () => moveInLinkHistory("forward");
+  useLayoutEffect(() => {
+    selectionMenuEpoch.current++;
+    if (selectionMenuRef.current) closeSelectionMenu(false);
+  }, [
+    activeDocumentId,
+    editorGeneration,
+    editorMode,
+    viewLayout,
+    closeSelectionMenu,
+  ]);
+  const currentSearchStatus =
+    searchStatus?.documentId === activeDocumentId
+      ? searchStatus.status
+      : undefined;
+  const searchScoped =
+    searchStatus?.documentId === activeDocumentId &&
+    searchStatus.scoped === true;
+  const searchFeedback = documentSearchFeedback(currentSearchStatus);
   const activeTabIndex = workspace.tabs.findIndex(
     ({ id }) => id === activeDocumentId,
   );
   const session = activeTab.session;
+  const activeWorkspaceEntry = useMemo(
+    () => findWorkspaceDocumentEntry(folderWorkspace, session.path),
+    [folderWorkspace, session.path],
+  );
+  const tabMenuWorkspaceEntry =
+    tabMenu === null
+      ? undefined
+      : findWorkspaceDocumentEntry(
+          folderWorkspace,
+          workspace.tabs.find(({ id }) => id === tabMenu.documentId)?.session
+            .path ?? null,
+        );
+  // A save acknowledgement describes one document at completion. Later edits
+  // expire it even if undo returns to the saved text. Other notices stay visible.
+  const visibleNotice =
+    notice === null || typeof notice === "string"
+      ? notice
+      : notice.documentId === activeDocumentId &&
+          notice.revision === session.currentRevision &&
+          notice.path === session.path &&
+          notice.diskFingerprint === session.diskFingerprint
+        ? isDirty(session)
+          ? "已保存较早版本，当前修改尚未保存"
+          : "已安全保存"
+        : null;
   const activeDocumentTheme =
     documentStyleLibrary.themes.find(
       ({ id }) => id === settings.documentThemeId,
@@ -596,83 +1379,12 @@ export function AppShell({
         .join("\n"),
     [activeDocumentTheme, activeTrustedDocumentCss],
   );
-  const toolbarTabStopIndex =
-    !recoveryReady || session.readOnly
-      ? 0
-      : Math.min(toolbarFocusIndex, visibleToolbarActions);
-  const visibleFormattingActions = toolbarFormattingActions.slice(
-    0,
-    visibleToolbarActions,
-  );
-  const visibleFormattingCommands = new Set(
-    visibleFormattingActions.map((action) => action.command),
-  );
-  const moreFormattingActions = formattingActions.filter(
-    (action) => !visibleFormattingCommands.has(action.command),
-  );
-
-  useEffect(() => {
-    const toolbar = toolbarRef.current;
-    if (toolbar === null) return;
-    const outlineButton = toolbar.querySelector<HTMLButtonElement>(
-      'button[data-toolbar-index="0"]',
-    );
-    const moreSummary = toolbar.querySelector<HTMLElement>(
-      ".format-menu > summary",
-    );
-    if (outlineButton === null || moreSummary === null) return;
-    const context = document.createElement("canvas").getContext("2d");
-    if (context === null) return;
-    let active = true;
-
-    const measure = () => {
-      if (!active) return;
-      const toolbarStyle = getComputedStyle(toolbar);
-      const buttonStyle = getComputedStyle(outlineButton);
-      context.font = buttonStyle.font;
-      const gap = Number.parseFloat(toolbarStyle.columnGap) || 0;
-      const buttonExtra =
-        Number.parseFloat(buttonStyle.paddingLeft) +
-        Number.parseFloat(buttonStyle.paddingRight) +
-        Number.parseFloat(buttonStyle.borderLeftWidth) +
-        Number.parseFloat(buttonStyle.borderRightWidth) +
-        4;
-      let available =
-        toolbar.clientWidth -
-        Number.parseFloat(toolbarStyle.paddingLeft) -
-        Number.parseFloat(toolbarStyle.paddingRight) -
-        outlineButton.getBoundingClientRect().width -
-        moreSummary.getBoundingClientRect().width -
-        gap * 2;
-      let count = 0;
-      for (const action of toolbarFormattingActions) {
-        const width =
-          Math.ceil(context.measureText(action.label).width) +
-          buttonExtra +
-          gap;
-        if (available < width) break;
-        available -= width;
-        count += 1;
-      }
-      setVisibleToolbarActions(count);
-    };
-
-    const observer = new ResizeObserver(measure);
-    observer.observe(toolbar);
-    measure();
-    void document.fonts.ready.then(measure);
-    return () => {
-      active = false;
-      observer.disconnect();
-    };
-  }, []);
-
   useEffect(() => {
     const closeMenusOutside = (event: PointerEvent) => {
       if (!(event.target instanceof Node)) return;
       document
         .querySelectorAll<HTMLDetailsElement>(
-          ".titlebar-actions > details[open], .editor-toolbar > details.format-menu[open]",
+          ".titlebar-actions > details[open], .editor-toolbar > details[open]",
         )
         .forEach((menu) => {
           if (!menu.contains(event.target as Node)) menu.open = false;
@@ -686,17 +1398,39 @@ export function AppShell({
     .filter(({ session: tabSession }) => isDirty(tabSession))
     .map(({ id, session: tabSession }) => `${id}:${tabSession.currentRevision}`)
     .join("|");
+  const hasDirtyTabs = dirtyTabSignature !== "";
   const applicationSessionTabSignature = JSON.stringify(
     workspace.tabs.map(({ id, session: value }) => [id, value.path]),
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     workspaceRef.current = workspace;
   }, [workspace]);
+
+  useLayoutEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
 
   useEffect(() => {
     folderWorkspaceRef.current = folderWorkspace;
   }, [folderWorkspace]);
+
+  useEffect(() => {
+    if (!recoveryReady || !documentAdapter?.listRecentWorkspaces) return;
+    let disposed = false;
+    void documentAdapter.listRecentWorkspaces().then(
+      (paths) => {
+        if (!disposed)
+          setRecentWorkspaces((current) =>
+            [...new Set([...current, ...paths])].slice(0, 10),
+          );
+      },
+      () => undefined,
+    );
+    return () => {
+      disposed = true;
+    };
+  }, [documentAdapter, recoveryReady]);
 
   useEffect(() => {
     const pendingId = pendingTabFocusId.current;
@@ -864,7 +1598,7 @@ export function AppShell({
       documentHost.className = "editor-document-host";
       parent.append(documentHost);
       const pendingText = pendingTexts.current.get(activeDocumentId) ?? "";
-      const sourceEditor = createSourceEditor({
+      const sourceEditor: SourceEditor = createSourceEditor({
         parent: documentHost,
         text: tab.session.readOnly
           ? pendingText
@@ -873,26 +1607,65 @@ export function AppShell({
         readOnly: tab.session.readOnly,
         placeholder: tab.session.readOnly ? undefined : emptyDocumentHint,
         mode: editorModeRef.current,
+        markdownProfile: writingMarkdownProfile(
+          settingsRef.current.scriptDelimiters,
+        ),
         fontSize: settingsRef.current.fontSize,
         lineWrapping: settingsRef.current.lineWrapping,
+        showWhitespace: settingsRef.current.showWhitespace,
+        codeLineNumbers: settingsRef.current.codeLineNumbers,
+        defaultCodeLanguage: preferredCodeLanguage(settingsRef.current),
+        applyCodeLanguageToTypedFences:
+          settingsRef.current.applyCodeLanguageToTypedFences,
+        autoIndentCodeOnShiftTab: settingsRef.current.autoIndentCodeOnShiftTab,
+        codeIndentWidth: settingsRef.current.codeIndentWidth,
         focusMode: settingsRef.current.focusMode,
         typewriterMode: settingsRef.current.typewriterMode,
         markdownAutoPair: settingsRef.current.markdownAutoPair,
+        emojiSuggestions: settingsRef.current.emojiSuggestions,
+        copyMarkdownAsPlainText: settingsRef.current.copyMarkdownAsPlainText,
         spellcheckEnabled: settingsRef.current.spellcheckEnabled,
         spellcheckLanguage: settingsRef.current.spellcheckLanguage,
         customWords:
           settingsRef.current.customWords[
             settingsRef.current.spellcheckLanguage
           ],
-        onAddCustomWord: (word) => {
-          addCustomWordRef.current(word);
-        },
+        onAddCustomWord: handleAddCustomWord,
         onImageContextMenu: (target) =>
           setImageOperations({ documentId: activeDocumentId, target }),
-        complexRenderers,
-        onTextChange: (text) => {
+        onEditLink: (target) =>
+          editLinkRequestRef.current(activeDocumentId, sourceEditor, target),
+        onSelectionContextMenu: (request) => {
           if (
-            text !== "" &&
+            busyRef.current ||
+            editor.current !== sourceEditor ||
+            workspaceRef.current.activeId !== activeDocumentId ||
+            document.querySelector("dialog[open]")
+          )
+            return false;
+          const menu = {
+            ...request,
+            documentId: activeDocumentId,
+            owner: sourceEditor,
+          };
+          selectionMenuRef.current = menu;
+          setSelectionMenu(menu);
+          return true;
+        },
+        onTableResize: () =>
+          tableResizeRequestRef.current(activeDocumentId, sourceEditor),
+        onCodeFenceInfo: (range) =>
+          codeLanguageRequestRef.current(activeDocumentId, sourceEditor, range),
+        onUseCodeLanguage: (language) =>
+          rememberCodeLanguageRef.current(language),
+        isWorkspaceLinkAddress: (address) =>
+          isWorkspaceLinkAddress(activeDocumentId, address),
+        complexRenderers,
+        trackSavePoints: true,
+        initiallyDirty: isDirty(tab.session),
+        onDocumentChange: (change) => {
+          if (
+            change.length !== 0 &&
             standbyDocumentIdRef.current === activeDocumentId
           ) {
             updateStandbyDocumentId(null);
@@ -900,7 +1673,7 @@ export function AppShell({
           dispatchWorkspace({
             type: "edit",
             id: activeDocumentId,
-            text,
+            change,
           });
         },
         onLinkActivate: (target) => {
@@ -911,67 +1684,110 @@ export function AppShell({
         onImageFiles: (files) => {
           void importWorkspaceImageFilesRef.current(activeDocumentId, files);
         },
-        onSearchRequest: () => setSearchOpen(true),
+        onSearchRequest: () => openDocumentSearch("find", true),
       });
       workspaceEditor = { editor: sourceEditor, host: documentHost };
       editors.current.set(activeDocumentId, workspaceEditor);
       pendingTexts.current.delete(activeDocumentId);
     } else {
+      if (editor.current !== workspaceEditor.editor)
+        workspaceEditor.editor.separateUndoGroup();
+      workspaceEditor.editor.setMarkdownProfile(
+        writingMarkdownProfile(settingsRef.current.scriptDelimiters),
+      );
       workspaceEditor.editor.setMode(editorModeRef.current);
       workspaceEditor.editor.setPreferences({
         fontSize: settingsRef.current.fontSize,
         lineWrapping: settingsRef.current.lineWrapping,
+        showWhitespace: settingsRef.current.showWhitespace,
+        codeLineNumbers: settingsRef.current.codeLineNumbers,
+        defaultCodeLanguage: preferredCodeLanguage(settingsRef.current),
+        applyCodeLanguageToTypedFences:
+          settingsRef.current.applyCodeLanguageToTypedFences,
+        autoIndentCodeOnShiftTab: settingsRef.current.autoIndentCodeOnShiftTab,
+        codeIndentWidth: settingsRef.current.codeIndentWidth,
         focusMode: settingsRef.current.focusMode,
         typewriterMode: settingsRef.current.typewriterMode,
         markdownAutoPair: settingsRef.current.markdownAutoPair,
+        emojiSuggestions: settingsRef.current.emojiSuggestions,
+        copyMarkdownAsPlainText: settingsRef.current.copyMarkdownAsPlainText,
         spellcheckEnabled: settingsRef.current.spellcheckEnabled,
         spellcheckLanguage: settingsRef.current.spellcheckLanguage,
         customWords:
           settingsRef.current.customWords[
             settingsRef.current.spellcheckLanguage
           ],
-        onAddCustomWord: (word) => {
-          addCustomWordRef.current(word);
-        },
+        onAddCustomWord: handleAddCustomWord,
       });
     }
     workspaceEditor.host.hidden = false;
     editor.current = workspaceEditor.editor;
-    const reveal = pendingReveal.current;
+    workspaceEditor.editor.setWritingWidth(
+      resolveWritingWidth(settingsRef.current.writingWidth).width,
+    );
+    workspaceEditor.editor.setWritingSpacing(
+      writingLineHeights[settingsRef.current.writingLineSpacing],
+      writingParagraphGaps[settingsRef.current.writingParagraphSpacing].editor,
+    );
+    const restoring = pendingLinkRestore.current;
+    if (restoring !== null) {
+      pendingLinkRestore.current = null;
+      const { location, direction } = restoring;
+      if (
+        location.documentId === activeDocumentId &&
+        location.owner === workspaceEditor.editor
+      ) {
+        restoreLinkLocationRef.current(location, direction);
+        return;
+      }
+    }
+    const linkJump = pendingLinkJump.current;
+    const finishLink = (source?: SourceScrollAnchor) => {
+      if (linkJump !== null && linkJump === pendingLinkJump.current)
+        void finishLinkJumpRef.current(source);
+    };
     if (
-      reveal?.documentId === activeDocumentId &&
-      reveal.position !== undefined
+      linkJump?.documentId === activeDocumentId &&
+      linkJump.fragment !== null
     ) {
+      pendingReveal.current = null;
+      pendingPositions.current.delete(activeDocumentId);
+      finishLink();
+      return;
+    }
+    const reveal = pendingReveal.current;
+    if (reveal?.documentId === activeDocumentId) {
       pendingReveal.current = null;
       workspaceEditor.editor.revealPosition(reveal.position);
-    } else if (
-      reveal?.documentId === activeDocumentId &&
-      reveal.fragment !== undefined
-    ) {
-      pendingReveal.current = null;
-      if (!workspaceEditor.editor.revealHeading(reveal.fragment)) {
-        setNotice(`目标文档中不存在标题“#${reveal.fragment}”。`);
-      }
     } else {
       workspaceEditor.editor.focus();
     }
     const position = pendingPositions.current.get(activeDocumentId);
-    if (position !== undefined) {
+    if (position !== undefined)
       pendingPositions.current.delete(activeDocumentId);
-      if (reveal?.documentId === activeDocumentId) return;
+    if (position !== undefined && reveal?.documentId !== activeDocumentId) {
       const restoredEditor = workspaceEditor.editor;
       restoredEditor.restoreSelection(position);
+      const anchor = {
+        line: position.scrollLine,
+        fraction: position.scrollFraction,
+      };
+      finishLink(anchor);
       window.requestAnimationFrame(() =>
         window.requestAnimationFrame(() => {
           if (editors.current.get(activeDocumentId)?.editor === restoredEditor)
-            restoredEditor.scrollToAnchor({
-              line: position.scrollLine,
-              fraction: position.scrollFraction,
-            });
+            restoredEditor.scrollToAnchor(anchor);
         }),
       );
-    }
-  }, [activeDocumentId, recoveryReady, editorGeneration]);
+    } else finishLink();
+  }, [
+    activeDocumentId,
+    recoveryReady,
+    editorGeneration,
+    handleAddCustomWord,
+    isWorkspaceLinkAddress,
+    openDocumentSearch,
+  ]);
 
   useEffect(() => {
     editor.current?.setMode(editorMode);
@@ -979,8 +1795,16 @@ export function AppShell({
 
   useEffect(() => {
     if (!searchOpen) return;
-    window.requestAnimationFrame(() => searchInput.current?.focus());
-  }, [searchOpen]);
+    const frame = window.requestAnimationFrame(() => {
+      const input =
+        searchFocusRequest?.field === "replace"
+          ? replacementInput.current
+          : searchInput.current;
+      input?.focus();
+      input?.select();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [searchOpen, searchFocusRequest]);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -990,21 +1814,49 @@ export function AppShell({
       searchOptions,
       "update",
     );
-  }, [activeDocumentId, replacement, searchOpen, searchOptions, searchQuery]);
+  }, [
+    activeDocumentId,
+    editorGeneration,
+    replacement,
+    searchOpen,
+    searchOptions,
+    searchQuery,
+  ]);
+
+  useEffect(() => {
+    const sourceEditor = editor.current;
+    if (!searchOpen || !sourceEditor) return;
+    sourceEditor.setSearchStatusListener((status, scoped) =>
+      setSearchStatus({ documentId: activeDocumentId, status, scoped }),
+    );
+    return () => sourceEditor.setSearchStatusListener(null);
+  }, [activeDocumentId, editorGeneration, searchOpen]);
+
+  useEffect(() => {
+    editor.current?.setMarkdownProfile(
+      writingMarkdownProfile(settings.scriptDelimiters),
+    );
+  }, [settings.scriptDelimiters]);
 
   useEffect(() => {
     editor.current?.setPreferences({
       fontSize: settings.fontSize,
       lineWrapping: settings.lineWrapping,
+      showWhitespace: settings.showWhitespace,
+      codeLineNumbers: settings.codeLineNumbers,
+      defaultCodeLanguage: resolvedCodeLanguage,
+      applyCodeLanguageToTypedFences: settings.applyCodeLanguageToTypedFences,
+      autoIndentCodeOnShiftTab: settings.autoIndentCodeOnShiftTab,
+      codeIndentWidth: settings.codeIndentWidth,
       focusMode: settings.focusMode,
       typewriterMode: settings.typewriterMode,
       markdownAutoPair: settings.markdownAutoPair,
+      emojiSuggestions: settings.emojiSuggestions,
+      copyMarkdownAsPlainText: settings.copyMarkdownAsPlainText,
       spellcheckEnabled: settings.spellcheckEnabled,
       spellcheckLanguage: settings.spellcheckLanguage,
       customWords: settings.customWords[settings.spellcheckLanguage],
-      onAddCustomWord: (word) => {
-        addCustomWordRef.current(word);
-      },
+      onAddCustomWord: handleAddCustomWord,
     });
   }, [
     activeDocumentId,
@@ -1012,35 +1864,54 @@ export function AppShell({
     settings.fontSize,
     settings.focusMode,
     settings.lineWrapping,
+    settings.showWhitespace,
+    settings.codeLineNumbers,
+    resolvedCodeLanguage,
+    settings.applyCodeLanguageToTypedFences,
+    settings.autoIndentCodeOnShiftTab,
+    settings.codeIndentWidth,
     settings.markdownAutoPair,
+    settings.emojiSuggestions,
+    settings.copyMarkdownAsPlainText,
     settings.spellcheckEnabled,
     settings.spellcheckLanguage,
     settings.customWords,
     settings.typewriterMode,
+    handleAddCustomWord,
   ]);
 
   useEffect(() => {
     const sourceEditor = editor.current;
-    if (!sourceEditor || !outlineOpen) {
+    setOutlineState(null);
+    setSectionPlacement((current) =>
+      outlineVisible &&
+      current?.documentId === activeDocumentId &&
+      current.editor === sourceEditor
+        ? current
+        : null,
+    );
+    if (!sourceEditor || !outlineVisible) {
       sourceEditor?.setOutlineListener(null);
-      setOutlineItems([]);
-      setOutlineLoading(false);
       return;
     }
 
     let active = true;
-    setOutlineLoading(true);
-    sourceEditor.setOutlineListener((items) => {
-      if (!active) return;
-      setOutlineItems(items);
-      setOutlineLoading(false);
+    sourceEditor.setOutlineListener((items, current, collapsed) => {
+      const tab = getActiveWorkspaceTab(workspaceRef.current);
+      if (!active || tab.id !== activeDocumentId) return;
+      setOutlineState({
+        documentId: tab.id,
+        items,
+        current,
+        collapsed,
+      });
     });
 
     return () => {
       active = false;
       sourceEditor.setOutlineListener(null);
     };
-  }, [activeDocumentId, outlineOpen, recoveryReady]);
+  }, [activeDocumentId, outlineVisible, recoveryReady, editorGeneration]);
 
   useEffect(() => {
     const sourceEditor = editor.current;
@@ -1059,13 +1930,94 @@ export function AppShell({
       active = false;
       sourceEditor.setStatisticsListener(null);
     };
-  }, [activeDocumentId, recoveryReady]);
+  }, [activeDocumentId, recoveryReady, editorGeneration]);
 
-  function updateSettings(next: AppSettings) {
+  useEffect(() => {
+    const sourceEditor = editor.current;
+    if (!sourceEditor) return;
+    sourceEditor.setFormattingListener(
+      (context, hasLinkDestination, hasRemovableLink) =>
+        setFormattingState({
+          documentId: activeDocumentId,
+          context,
+          hasLinkDestination,
+          hasRemovableLink,
+        }),
+    );
+    return () => sourceEditor.setFormattingListener(null);
+  }, [activeDocumentId, recoveryReady, editorGeneration]);
+
+  useEffect(() => {
+    const sourceEditor = editor.current;
+    if (!sourceEditor) return;
+    sourceEditor.setHistoryListener((history) =>
+      setHistoryState({ documentId: activeDocumentId, history }),
+    );
+    return () => sourceEditor.setHistoryListener(null);
+  }, [activeDocumentId, recoveryReady, editorGeneration]);
+
+  const updateSettings = useCallback((next: AppSettings) => {
     settingsRef.current = next;
     saveAppSettings(next);
     setSettings(next);
+  }, []);
+
+  function setToolbarPosition(position: AppSettings["toolbarPosition"]) {
+    const current = settingsRef.current;
+    if (position !== current.toolbarPosition)
+      updateSettings({ ...current, toolbarPosition: position });
   }
+
+  function toggleToolbarPosition() {
+    setToolbarPosition(
+      settingsRef.current.toolbarPosition === "top" ? "bottom" : "top",
+    );
+  }
+
+  function chooseWritingWidth(writingWidth: WritingWidth) {
+    const current = settingsRef.current;
+    if (current.writingWidth === writingWidth) return;
+    editor.current?.setWritingWidth(resolveWritingWidth(writingWidth).width);
+    updateSettings({ ...current, writingWidth });
+  }
+
+  function chooseWritingSpacing(
+    field: WritingSpacingField,
+    spacing: WritingSpacing,
+  ) {
+    const current = settingsRef.current;
+    if (current[field] === spacing) return;
+    const next = { ...current, [field]: spacing };
+    editor.current?.setWritingSpacing(
+      writingLineHeights[next.writingLineSpacing],
+      writingParagraphGaps[next.writingParagraphSpacing].editor,
+    );
+    updateSettings(next);
+  }
+
+  function chooseOutlineDisplay(outlineDisplay: AppSettings["outlineDisplay"]) {
+    const current = settingsRef.current;
+    if (current.outlineDisplay !== outlineDisplay)
+      updateSettings({ ...current, outlineDisplay });
+  }
+
+  const adjustWritingFontSize = useCallback(
+    (action: WritingFontAction) => {
+      if (editor.current?.isComposing()) return;
+      const current = settingsRef.current;
+      const fontSize = nextWritingFontSize(current.fontSize, action);
+      if (fontSize !== current.fontSize)
+        updateSettings({ ...current, fontSize });
+    },
+    [updateSettings],
+  );
+
+  rememberCodeLanguageRef.current = (info) => {
+    const language = reusableCodeLanguage(info);
+    const current = settingsRef.current;
+    if (language && language !== current.lastCodeLanguage)
+      updateSettings({ ...current, lastCodeLanguage: language });
+  };
 
   function addCustomWord(value: string): boolean {
     const current = settingsRef.current;
@@ -1221,7 +2173,7 @@ export function AppShell({
             setFolderWorkspace(previous.workspace);
             for (const item of previous.documents) {
               const decoded = decodeDocument(item.document.bytes, {
-                id: item.document.path,
+                id: globalThis.crypto.randomUUID(),
                 path: item.document.path,
                 diskFingerprint: item.document.diskFingerprint,
               });
@@ -1241,7 +2193,10 @@ export function AppShell({
               dispatchWorkspace({
                 type: "replaceAll",
                 sessions: resumed.map((document) => document.session),
-                activeId: previous.activePath ?? resumed[0]!.session.id,
+                activeId:
+                  resumed.find(
+                    ({ session }) => session.path === previous.activePath,
+                  )?.session.id ?? resumed[0]!.session.id,
               });
               updateStandbyDocumentId(null);
               pendingTexts.current.delete(initialDocument.session.id);
@@ -1251,7 +2206,7 @@ export function AppShell({
                 `已恢复可用的会话内容；${previous.warnings.slice(0, 3).join("；")}`,
               );
           }
-          applicationSessionWritable.current = true;
+          setApplicationSessionWritable(true);
         } catch (error) {
           setNotice(
             `恢复上次会话失败：${getErrorMessage(error)}。当前仍可打开和编辑文件。`,
@@ -1336,7 +2291,7 @@ export function AppShell({
     if (
       !documentAdapter ||
       recoveryStatus !== "ready" ||
-      (!applicationSessionWritable.current && settings.restoreSessionEnabled)
+      (!applicationSessionWritable && settings.restoreSessionEnabled)
     )
       return;
     const saveLatest = () => {
@@ -1405,10 +2360,16 @@ export function AppShell({
       applicationSessionOperations.current =
         applicationSessionOperations.current
           .catch(() => undefined)
-          .then(() => documentAdapter.saveApplicationSession(snapshot));
-      void applicationSessionOperations.current.catch((error: unknown) =>
-        setNotice(`记录上次会话失败：${getErrorMessage(error)}`),
-      );
+          .then(() => documentAdapter.saveApplicationSession(snapshot))
+          .then(() => {
+            // Explicitly clearing an invalid record permits fresh sessions.
+            if (snapshot === null) setApplicationSessionWritable(true);
+          });
+      void applicationSessionOperations.current.catch((error: unknown) => {
+        if (lastApplicationSessionSignature.current === signature)
+          lastApplicationSessionSignature.current = null;
+        setNotice(`记录上次会话失败：${getErrorMessage(error)}`);
+      });
     };
     const initialSave = window.setTimeout(saveLatest, 200);
     const timer = window.setInterval(saveLatest, 1000);
@@ -1425,6 +2386,7 @@ export function AppShell({
     recoveryStatus,
     previewPositions,
     applicationSessionTabSignature,
+    applicationSessionWritable,
     activeDocumentId,
     folderWorkspaceRoot,
     settings.restoreSessionEnabled,
@@ -1451,7 +2413,7 @@ export function AppShell({
     )
       return;
 
-    if (dirtyTabSignature === "") {
+    if (!hasDirtyTabs) {
       const operation = recoveryOperations.current
         .catch(() => undefined)
         .then(() => documentAdapter.clearRecoverySnapshot())
@@ -1466,43 +2428,52 @@ export function AppShell({
     }
 
     const saveLatestSnapshot = () => {
-      const currentWorkspace = workspaceRef.current;
-      const dirtyTabs = currentWorkspace.tabs.filter(
-        ({ session: tabSession }) => isDirty(tabSession),
-      );
-      if (dirtyTabs.length === 0) return;
-      const signature = JSON.stringify(
-        dirtyTabs.map(({ id, session: tabSession }) => [
-          id,
-          tabSession.currentRevision,
-          tabSession.path,
-        ]),
-      );
-      if (signature === lastRecoverySignature.current) return;
-
-      const documents = dirtyTabs.map(({ id, session: tabSession }) => ({
-        text:
-          editors.current.get(id)?.editor.getText() ??
-          pendingTexts.current.get(id),
-        session: tabSession,
-      }));
-      if (documents.some(({ text }) => text === undefined)) return;
-      const recoveryActiveId = dirtyTabs.some(
-        ({ id }) => id === currentWorkspace.activeId,
-      )
-        ? currentWorkspace.activeId
-        : dirtyTabs[0]!.id;
-      const snapshot = createWorkspaceRecoverySnapshot(
-        documents.map(({ text, session: tabSession }) => ({
-          text: text ?? "",
-          session: tabSession,
-        })),
-        recoveryActiveId,
-      );
-      lastRecoverySignature.current = signature;
+      // Do not retain a full snapshot per timer tick behind a slow native write.
+      if (recoveryWritePending.current) return;
+      recoveryWritePending.current = true;
+      let signature: string | null = null;
       const operation = recoveryOperations.current
         .catch(() => undefined)
-        .then(() => documentAdapter.saveRecoverySnapshot(snapshot));
+        .then(async () => {
+          // Earlier writes/clears may have awaited I/O. Read canonical state now.
+          const currentWorkspace = workspaceRef.current;
+          const dirtyTabs = currentWorkspace.tabs.filter(
+            ({ session: tabSession }) => isDirty(tabSession),
+          );
+          if (dirtyTabs.length === 0) return;
+          signature = JSON.stringify(
+            dirtyTabs.map(({ id, session: tabSession }) => [
+              id,
+              tabSession.currentRevision,
+              tabSession.path,
+            ]),
+          );
+          if (signature === lastRecoverySignature.current) return;
+          const documents = dirtyTabs.map(({ id, session: tabSession }) => ({
+            text:
+              editors.current.get(id)?.editor.getText() ??
+              pendingTexts.current.get(id),
+            session: tabSession,
+          }));
+          if (documents.some(({ text }) => text === undefined)) return;
+          const recoveryActiveId = dirtyTabs.some(
+            ({ id }) => id === currentWorkspace.activeId,
+          )
+            ? currentWorkspace.activeId
+            : dirtyTabs[0]!.id;
+          const snapshot = createWorkspaceRecoverySnapshot(
+            documents.map(({ text, session: tabSession }) => ({
+              text: text ?? "",
+              session: tabSession,
+            })),
+            recoveryActiveId,
+          );
+          lastRecoverySignature.current = signature;
+          await documentAdapter.saveRecoverySnapshot(snapshot);
+        })
+        .finally(() => {
+          recoveryWritePending.current = false;
+        });
       recoveryOperations.current = operation;
       void operation.catch((error: unknown) => {
         if (lastRecoverySignature.current === signature) {
@@ -1515,7 +2486,7 @@ export function AppShell({
     const interval = window.setInterval(saveLatestSnapshot, 1000);
 
     return () => window.clearInterval(interval);
-  }, [dirtyTabSignature, documentAdapter, recoveryStatus]);
+  }, [hasDirtyTabs, documentAdapter, recoveryStatus]);
 
   useEffect(() => {
     if (!settings.autoSaveEnabled) {
@@ -1559,9 +2530,10 @@ export function AppShell({
           ) {
             continue;
           }
+          const sourceEditor = editors.current.get(current.id)?.editor;
+          const savePoint = sourceEditor?.captureSavePoint();
           const text =
-            editors.current.get(current.id)?.editor.getText() ??
-            pendingTexts.current.get(current.id);
+            sourceEditor?.getText() ?? pendingTexts.current.get(current.id);
           if (text === undefined) continue;
           const revision = current.session.currentRevision;
           try {
@@ -1579,6 +2551,15 @@ export function AppShell({
               path: saved.path,
               diskFingerprint: saved.diskFingerprint,
               revision,
+              ...(editors.current.get(current.id) === undefined
+                ? {}
+                : {
+                    atSavePoint: editors.current
+                      .get(current.id)!
+                      .editor.recordSavePoint(
+                        savePoint ?? createSourceSavePoint(text),
+                      ),
+                  }),
             });
             autoSavePausedDocuments.current.delete(current.id);
             savedAny = true;
@@ -1623,13 +2604,13 @@ export function AppShell({
   ]);
 
   function acceptOpenedDocument(opened: OpenedDocumentFile): DecodedDocument {
+    const openTab = findWorkspaceTabByPath(workspaceRef.current, opened.path);
     const decoded = decodeDocument(opened.bytes, {
-      id: opened.path,
+      id: openTab?.id ?? globalThis.crypto.randomUUID(),
       path: opened.path,
       diskFingerprint: opened.diskFingerprint,
     });
     autoSavePausedDocuments.current.delete(decoded.session.id);
-    const openTab = findWorkspaceTabByPath(workspaceRef.current, opened.path);
     if (openTab !== undefined) {
       dispatchWorkspace({ type: "activate", id: openTab.id });
       setNotice("该文件已在标签页中打开");
@@ -1735,8 +2716,11 @@ export function AppShell({
       });
   }
 
-  async function openDocument(recentPath?: string) {
-    if (!documentAdapter || busy) return;
+  async function openDocument(
+    recentPath?: string,
+    reopenClosed?: boolean,
+  ): Promise<boolean> {
+    if (!documentAdapter || busyRef.current) return false;
     const alreadyOpen =
       recentPath === undefined
         ? undefined
@@ -1744,35 +2728,206 @@ export function AppShell({
     if (alreadyOpen !== undefined) {
       dispatchWorkspace({ type: "activate", id: alreadyOpen.id });
       setNotice("该文件已在标签页中打开");
-      return;
+      return true;
     }
 
+    busyRef.current = true;
     setBusy(true);
     setNotice(null);
     try {
+      if (recentPath !== undefined) {
+        // A closed tab can be reopened before its native release completes.
+        // Read only after that release, so it cannot revoke the new grant.
+        await closingFileReleases.current.get(recentPath);
+        const openTab = findWorkspaceTabByPath(
+          workspaceRef.current,
+          recentPath,
+        );
+        if (openTab !== undefined) {
+          dispatchWorkspace({ type: "activate", id: openTab.id });
+          setNotice("该文件已在标签页中打开");
+          return true;
+        }
+      }
       const opened =
         recentPath === undefined
           ? await documentAdapter.openDocument()
-          : await documentAdapter.openRecentDocument(recentPath);
-      if (opened === null) return;
+          : await documentAdapter.openRecentDocument(recentPath, reopenClosed);
+      if (opened === null) return false;
       acceptOpenedDocument(opened);
       refreshRecentDocuments();
+      return true;
     } catch (error) {
       setNotice(`打开失败：${getErrorMessage(error)}`);
+      return false;
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
-  async function openFolderWorkspace() {
-    if (!documentAdapter || busy) return;
+  function closeDiscoveryMenus() {
+    document
+      .querySelectorAll<HTMLDetailsElement>(
+        ".titlebar-actions > details[open], .editor-toolbar details[open]",
+      )
+      .forEach((menu) => {
+        menu.open = false;
+      });
+  }
+
+  function showQuickOpen() {
+    if (!recoveryReady || busyRef.current || editor.current?.isComposing())
+      return;
+    quickOpenReturnFocus.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    closeDiscoveryMenus();
+    setQuickOpenVisible(true);
+  }
+
+  function showLineJump() {
+    const source = editor.current;
+    if (!source || !recoveryReady || busyRef.current || source.isComposing())
+      return;
+    closeDiscoveryMenus();
+    setLineJump({
+      documentId: activeDocumentId,
+      initial: source.getLineColumn(),
+    });
+  }
+
+  function resolveLineJump(location: SourceLineColumn): number | string {
+    const source = editor.current;
+    if (
+      !source ||
+      lineJump?.documentId !== getActiveWorkspaceTab(workspaceRef.current).id
+    )
+      return "文档已切换，请重新打开跳转。";
+    if (busyRef.current) return "文档暂不可用，请稍后重试。";
+    const result = source.resolveLineColumn(location);
+    switch (result.kind) {
+      case "position":
+        return result.position;
+      case "line":
+        return `行号应在 1–${result.maximum} 之间。`;
+      case "column":
+        return `第 ${location.line} 行的列号应在 1–${result.maximum} 之间。`;
+      case "insideCharacter":
+        return "该列位于字符内部，请使用相邻列号。";
+    }
+  }
+
+  function applyLineJump(position: number) {
+    setLineJump(null);
+    if (lineJump?.documentId !== getActiveWorkspaceTab(workspaceRef.current).id)
+      return;
+    contextSelectionIntent.current++;
+    headingNavigationRequest.current++;
+    revealDocumentPosition(lineJump.documentId, position);
+  }
+
+  function showWorkspaceSearch() {
+    if (
+      folderWorkspace === null ||
+      !workspaceSearchAvailable ||
+      !recoveryReady ||
+      busyRef.current ||
+      editor.current?.isComposing()
+    )
+      return;
+    closeDiscoveryMenus();
+    focusWorkspaceFiles.current = false;
+    setWorkspaceFilesVisibility("visible");
+    setWorkspaceSearchFocusRequest((request) => request + 1);
+  }
+
+  function hideCompactWorkspaceFiles() {
+    if (!getCompactWorkspace()) return;
+    setWorkspaceFilesVisibility((visibility) =>
+      visibility === "hidden" ? visibility : "collapsed-on-compact",
+    );
+    setOutlineOpen(false);
+  }
+
+  function returnToEditorFromWorkspaceFiles() {
+    hideCompactWorkspaceFiles();
+    editor.current?.focus();
+  }
+
+  function dismissWorkspaceOverlayForTarget(event: { target: EventTarget }) {
+    if (
+      event.target instanceof Element &&
+      event.target.closest(".editor-toolbar, .editor-pane, .split-preview")
+    )
+      hideCompactWorkspaceFiles();
+  }
+
+  function toggleWorkspaceFiles() {
+    if (folderWorkspace === null) return;
+    closeDiscoveryMenus();
+    focusWorkspaceFiles.current = workspaceFilesHidden;
+    setWorkspaceFilesVisibility(workspaceFilesHidden ? "visible" : "hidden");
+    if (!workspaceFilesHidden) {
+      if (compactWorkspace) setOutlineOpen(false);
+      editor.current?.focus();
+    }
+  }
+
+  function locateWorkspaceEntry(entry: WorkspaceEntry | undefined) {
+    if (!entry || !recoveryReady || busyRef.current) return;
+    closeDiscoveryMenus();
+    focusWorkspaceFiles.current = false;
+    setWorkspaceFilesVisibility("visible");
+    workspaceFileTree.current?.revealEntry(entry);
+  }
+
+  function openQuickOpenItem(item: QuickOpenItem) {
+    if (busyRef.current) return;
+    if (item.kind === "tab") {
+      const current = workspaceRef.current;
+      if (!current.tabs.some(({ id }) => id === item.id)) return;
+      if (current.activeId === item.id) editor.current?.focus();
+      else dispatchWorkspace({ type: "activate", id: item.id });
+    } else if (item.kind === "recent") {
+      void openDocument(item.path);
+    } else if (folderWorkspaceRef.current?.root === item.root) {
+      void openFolderDocument(item.entry);
+    }
+  }
+
+  async function reopenClosedFile() {
+    if (!recoveryReady || busyRef.current) return;
+    const path = closedFilePathsRef.current[0];
+    if (path === undefined) return;
+    if (await openDocument(path, true)) {
+      updateClosedFilePaths(
+        closedFilePathsRef.current.filter((candidate) => candidate !== path),
+      );
+    }
+  }
+
+  async function openFolderWorkspace(initialRoot?: string) {
+    if (!documentAdapter || !recoveryReady || busyRef.current) return;
+    busyRef.current = true;
+    closeDiscoveryMenus();
     setBusy(true);
     setNotice(null);
     try {
-      const opened = await documentAdapter.openWorkspace();
+      const opened = await documentAdapter.openWorkspace(initialRoot);
       if (opened === null) return;
       cancelFolderSearch();
+      focusWorkspaceFiles.current =
+        opened.root !== folderWorkspace?.root || workspaceFilesHidden;
       setFolderWorkspace(opened);
+      setWorkspaceFilesVisibility("visible");
+      setRecentWorkspaces((paths) =>
+        [opened.root, ...paths.filter((path) => path !== opened.root)].slice(
+          0,
+          10,
+        ),
+      );
       setWorkspaceSearchState({
         phase: "idle",
         matches: [],
@@ -1784,6 +2939,7 @@ export function AppShell({
     } catch (error) {
       setNotice(`打开文件夹失败：${getErrorMessage(error)}`);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -1861,61 +3017,126 @@ export function AppShell({
   function revealDocumentLocation(
     documentId: string,
     text: string,
-    location: { readonly line: number; readonly column: number },
+    location: SourceLineColumn,
   ) {
-    const position = documentPositionFromLineColumn(
-      text,
-      location.line,
-      location.column,
+    revealDocumentPosition(
+      documentId,
+      documentPositionFromLineColumn(text, location.line, location.column),
     );
-    pendingReveal.current = { documentId, position };
-    window.requestAnimationFrame(() => {
-      const reveal = pendingReveal.current;
-      const target = editors.current.get(documentId)?.editor;
-      if (
-        reveal?.documentId === documentId &&
-        reveal.position !== undefined &&
-        target !== undefined
-      ) {
-        pendingReveal.current = null;
-        target.revealPosition(reveal.position);
-      }
-    });
   }
 
-  function revealDocumentHeading(documentId: string, fragment: string) {
-    pendingReveal.current = { documentId, fragment };
-    window.requestAnimationFrame(() => {
-      const reveal = pendingReveal.current;
-      const target = editors.current.get(documentId)?.editor;
-      if (
-        reveal?.documentId === documentId &&
-        reveal.fragment !== undefined &&
-        target !== undefined
-      ) {
-        pendingReveal.current = null;
-        if (!target.revealHeading(reveal.fragment)) {
-          setNotice(`目标文档中不存在标题“#${reveal.fragment}”。`);
-        }
-      }
-    });
+  function revealDocumentPosition(documentId: string, position: number) {
+    const target = editors.current.get(documentId);
+    if (
+      target !== undefined &&
+      getActiveWorkspaceTab(workspaceRef.current).id === documentId &&
+      !target.host.hidden
+    ) {
+      // Finish ready navigation before a later user selection or focus change.
+      if (pendingLayoutAnchor.current?.editor === target.editor)
+        pendingLayoutAnchor.current = null;
+      target.editor.setMode(editorModeRef.current);
+      pendingReveal.current = null;
+      target.editor.revealPosition(position);
+      const reveal = { ...target, position };
+      readyPositionReveal.current = reveal;
+      queueMicrotask(() => {
+        if (readyPositionReveal.current === reveal)
+          readyPositionReveal.current = null;
+      });
+    } else {
+      pendingReveal.current = { documentId, position };
+    }
   }
 
-  async function activateMarkdownLink(documentId: string, target: string) {
-    if (linkNavigationBusy.current) return;
+  async function navigateDocumentHeading(documentId: string, fragment: string) {
+    const workspaceEditor = editors.current.get(documentId);
+    if (
+      !workspaceEditor ||
+      workspaceEditor.host.hidden ||
+      getActiveWorkspaceTab(workspaceRef.current).id !== documentId
+    )
+      return false;
+    // Own focus before yielding: hiding the previous tab can blur its editor
+    // on the next frame, which must not cancel this new tab's navigation.
+    workspaceEditor.editor.focus();
+    const request = ++headingNavigationRequest.current;
+    const pendingMessage =
+      fragment === "" ? "正在定位文档开头…" : `正在定位标题“#${fragment}”…`;
+    const stillWanted = () =>
+      request === headingNavigationRequest.current &&
+      getActiveWorkspaceTab(workspaceRef.current).id === documentId &&
+      editors.current.get(documentId) === workspaceEditor &&
+      !workspaceEditor.host.hidden;
+    setNotice(pendingMessage);
+    try {
+      const result = await workspaceEditor.editor.revealHeading(
+        fragment,
+        stillWanted,
+      );
+      if (request !== headingNavigationRequest.current) return false;
+      setNotice((previous) =>
+        previous !== pendingMessage
+          ? previous
+          : result === "cancelled"
+            ? null
+            : result === "revealed"
+              ? fragment === ""
+                ? "已定位到文档开头。"
+                : `已定位到当前文档标题“#${fragment}”。`
+              : `当前文档中不存在标题“#${fragment}”。`,
+      );
+      return result === "revealed";
+    } catch (error) {
+      if (request === headingNavigationRequest.current)
+        setNotice((previous) =>
+          previous === pendingMessage
+            ? `定位标题失败：${getErrorMessage(error)}`
+            : previous,
+        );
+      return false;
+    }
+  }
+
+  async function finishLinkJump(source?: SourceScrollAnchor) {
+    const jump = pendingLinkJump.current;
+    if (jump === null) return;
+    const { origin, documentId, fragment } = jump;
+    const target = editors.current.get(documentId);
+    if (workspaceRef.current.activeId !== documentId) {
+      pendingLinkJump.current = null;
+      origin?.position.dispose();
+      return;
+    }
+    if (!target || target.host.hidden) return;
+    pendingLinkJump.current = null;
+    const revealed =
+      fragment !== null &&
+      (await navigateDocumentHeading(documentId, fragment));
+    rememberLinkJump(
+      origin,
+      captureLinkLocation(documentId, { source, revealSelection: revealed }),
+    );
+  }
+
+  async function activateMarkdownLink(
+    documentId: string,
+    target: string,
+    preview?: SourceScrollAnchor,
+  ) {
+    if (linkNavigationBusy.current || pendingLinkJump.current !== null) return;
     const sourceTab = workspaceRef.current.tabs.find(
       (candidate) => candidate.id === documentId,
     );
     if (sourceTab === undefined) return;
     if (target.startsWith("#")) {
-      const activated = editors.current
-        .get(documentId)
-        ?.editor.revealHeading(target.slice(1));
-      setNotice(
-        activated
-          ? `已定位到当前文档标题“${target}”。`
-          : `当前文档中不存在标题“${target}”。`,
-      );
+      const origin = captureLinkLocation(documentId, { preview });
+      if (await navigateDocumentHeading(documentId, target.slice(1))) {
+        rememberLinkJump(
+          origin,
+          captureLinkLocation(documentId, { revealSelection: true }),
+        );
+      } else origin?.position.dispose();
       return;
     }
 
@@ -1965,21 +3186,81 @@ export function AppShell({
       return;
     }
 
+    const origin = captureLinkLocation(documentId, { preview });
+    const root = currentFolder.root;
+    let creatingTarget = false;
     linkNavigationBusy.current = true;
     try {
-      const opened = await documentAdapter.openWorkspaceLink(
-        currentFolder.root,
+      const result = await documentAdapter.openWorkspaceLink(
+        root,
         sourceEntry.relativePath,
         target,
       );
+      let opened;
+      if ("missingRelativePath" in result) {
+        const relativePath = result.missingRelativePath;
+        const isCurrentSource = () =>
+          folderWorkspaceRef.current?.root === root &&
+          workspaceRef.current.activeId === documentId &&
+          getActiveWorkspaceTab(workspaceRef.current).session.path ===
+            sourcePath;
+        if (
+          !isCurrentSource() ||
+          busyRef.current ||
+          !(await confirmAction(
+            `找不到链接目标“${relativePath}”。要新建并打开这份 Markdown 文档吗？`,
+          )) ||
+          !isCurrentSource() ||
+          busyRef.current
+        ) {
+          origin?.position.dispose();
+          return;
+        }
+        creatingTarget = true;
+        const document = await documentAdapter.createWorkspaceFile(
+          root,
+          relativePath,
+        );
+        void documentAdapter.refreshWorkspace(root).then(
+          (refreshed) => {
+            setFolderWorkspace((current) =>
+              current?.root === root ? refreshed : current,
+            );
+          },
+          (error) => {
+            if (folderWorkspaceRef.current?.root === root)
+              setNotice(
+                `已新建链接文档，刷新工作区失败：${getErrorMessage(error)}`,
+              );
+          },
+        );
+        if (!isCurrentSource()) {
+          origin?.position.dispose();
+          return;
+        }
+        opened = { document, relativePath, fragment: null };
+      } else opened = result;
       const decoded = acceptOpenedDocument(opened.document);
-      if (opened.fragment !== null && opened.fragment !== "") {
-        revealDocumentHeading(decoded.session.id, opened.fragment);
-      }
+      const jump = {
+        origin,
+        documentId: decoded.session.id,
+        fragment: opened.fragment || null,
+      };
+      pendingLinkJump.current = jump;
+      if (workspaceRef.current.activeId === jump.documentId)
+        window.requestAnimationFrame(() => {
+          if (pendingLinkJump.current === jump)
+            void finishLinkJumpRef.current();
+        });
       refreshRecentDocuments();
-      setNotice(`已打开链接文档：${opened.relativePath}`);
+      setNotice(
+        `${creatingTarget ? "已新建" : "已打开"}链接文档：${opened.relativePath}`,
+      );
     } catch (error) {
-      setNotice(`打开本地链接失败：${getErrorMessage(error)}`);
+      origin?.position.dispose();
+      setNotice(
+        `${creatingTarget ? "新建链接文档" : "打开本地链接"}失败：${getErrorMessage(error)}`,
+      );
     } finally {
       linkNavigationBusy.current = false;
     }
@@ -2019,17 +3300,61 @@ export function AppShell({
         );
   }
 
+  function insertWorkspaceFileLink(entry: WorkspaceEntry, position?: number) {
+    const workspace = folderWorkspaceRef.current;
+    const owner = editor.current;
+    const current = getActiveWorkspaceTab(workspaceRef.current);
+    if (
+      !workspace ||
+      !owner ||
+      busyRef.current ||
+      current.session.readOnly ||
+      current.id !== activeDocumentId ||
+      owner.isComposing()
+    )
+      return false;
+    const source = findWorkspaceDocumentEntry(workspace, current.session.path);
+    const target = workspace.entries.find(
+      (value) =>
+        value.kind === "file" && value.relativePath === entry.relativePath,
+    );
+    if (
+      !source ||
+      !target ||
+      target === source ||
+      !isMarkdownPath(target.relativePath)
+    )
+      return false;
+    const address = relativeWorkspaceDocumentLink(
+      source.relativePath,
+      target.relativePath,
+    );
+    if (
+      !owner.insertDocumentLink(
+        workspaceDocumentLinkLabel(target.name),
+        address,
+        position,
+      )
+    ) {
+      setNotice("请在正文中放置光标，或选择可以添加链接的文字。");
+      return false;
+    }
+    hideCompactWorkspaceFiles();
+    setNotice(`已插入指向“${target.name}”的链接。`);
+    return true;
+  }
+
   async function openFolderDocument(
     entry: WorkspaceEntry,
     location?: { readonly line: number; readonly column: number },
-  ) {
+  ): Promise<boolean> {
     if (
       !documentAdapter ||
       folderWorkspace === null ||
       entry.kind !== "file" ||
       busy
     )
-      return;
+      return false;
     setBusy(true);
     setNotice(null);
     try {
@@ -2042,8 +3367,10 @@ export function AppShell({
         revealDocumentLocation(decoded.session.id, decoded.text, location);
       }
       refreshRecentDocuments();
+      return true;
     } catch (error) {
       setNotice(`打开工作区文件失败：${getErrorMessage(error)}`);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -2075,6 +3402,7 @@ export function AppShell({
         pendingTexts.current.get(openTab.id) ??
         "";
       dispatchWorkspace({ type: "activate", id: openTab.id });
+      hideCompactWorkspaceFiles();
       revealDocumentLocation(openTab.id, text, match);
       setNotice(
         isDirty(openTab.session)
@@ -2086,6 +3414,8 @@ export function AppShell({
     void openFolderDocument(entry, {
       line: match.line,
       column: match.column,
+    }).then((opened) => {
+      if (opened) hideCompactWorkspaceFiles();
     });
   }
 
@@ -2198,10 +3528,14 @@ export function AppShell({
     try {
       const imported =
         sourceEntry === undefined || folderWorkspace === null
-          ? await documentAdapter.importDocumentImage(sourcePath)
+          ? await documentAdapter.importDocumentImage(
+              sourcePath,
+              settings.imageAssetDirectory,
+            )
           : await documentAdapter.importWorkspaceImage(
               folderWorkspace.root,
               sourceEntry.relativePath,
+              settings.imageAssetDirectory,
             );
       if (imported === null) {
         setNotice("已取消导入图片。");
@@ -2286,12 +3620,14 @@ export function AppShell({
                 sourcePath,
                 fileName,
                 bytes,
+                settingsRef.current.imageAssetDirectory,
               )
             : await documentAdapter.importWorkspaceImageData(
                 currentFolder.root,
                 sourceEntry.relativePath,
                 fileName,
                 bytes,
+                settingsRef.current.imageAssetDirectory,
               );
         if (
           !sourceEditor.insertImageReference(
@@ -2355,6 +3691,14 @@ export function AppShell({
       const imported = await documentAdapter.importDroppedDocumentImage(
         sourceTab.session.path,
         path,
+        settingsRef.current.imageAssetDirectory,
+        folderWorkspaceRef.current !== null &&
+          workspaceRelativeDocumentPath(
+            folderWorkspaceRef.current.root,
+            sourceTab.session.path,
+          ) !== null
+          ? folderWorkspaceRef.current.root
+          : undefined,
       );
       if (
         !sourceEditor.insertImageReference(
@@ -2446,11 +3790,65 @@ export function AppShell({
     );
   }
 
+  function tabsReferencingWorkspaceUpdates(
+    root: string,
+    updates: readonly { readonly documentRelativePath: string }[],
+  ) {
+    return workspaceRef.current.tabs.filter(
+      ({ session }) =>
+        session.path !== null &&
+        updates.some((update) =>
+          pathIsWithinWorkspaceEntry(
+            session.path!,
+            root,
+            update.documentRelativePath,
+          ),
+        ),
+    );
+  }
+
+  function tabsReferencingImageMove(
+    root: string,
+    sourceRelativePath: string,
+    updates: readonly { readonly documentRelativePath: string }[],
+  ) {
+    const affected = new Set(tabsReferencingWorkspaceUpdates(root, updates));
+    for (const tab of workspaceRef.current.tabs) {
+      if (affected.has(tab)) continue;
+      const relative = workspaceRelativeDocumentPath(root, tab.session.path);
+      if (relative === null) continue;
+      const text =
+        editors.current.get(tab.id)?.editor.getText() ??
+        pendingTexts.current.get(tab.id);
+      if (text === undefined || text.length > 4 * 1024 * 1024)
+        throw new Error("打开文档无法完整检查图片引用，请先保存后重试。");
+      const template = document.createElement("template");
+      template.innerHTML = renderMarkdownToSafeHtml(text);
+      if (
+        Array.from(template.content.querySelectorAll("img[src]")).some(
+          (image) =>
+            workspaceImageReferenceMatches(
+              relative,
+              sourceRelativePath,
+              image.getAttribute("src")!,
+              /^[a-z]:|^[\\/]{2}/iu.test(root),
+            ),
+        )
+      )
+        affected.add(tab);
+    }
+    return [...affected];
+  }
+
   async function moveFolderEntry(
     entry: WorkspaceEntry,
     destinationRelativePath: string,
   ): Promise<boolean> {
     if (!documentAdapter || folderWorkspace === null || busy) return false;
+    if (autoSaveInFlight.current) {
+      setNotice("自动保存正在完成，请稍后再移动。");
+      return false;
+    }
     const sourceRelativePath = entry.relativePath;
     if (entryHasDirtyDocument(entry)) {
       setNotice("该条目包含未保存的已打开文档；请先保存，再移动或重命名。");
@@ -2458,6 +3856,7 @@ export function AppShell({
     }
     setBusy(true);
     setNotice(null);
+    let linkSync: OpenLinkSync | null = null;
     try {
       let relocations: readonly {
         readonly fromPath: string;
@@ -2473,23 +3872,6 @@ export function AppShell({
         );
         if (preview.truncated) {
           setNotice("图片引用预览达到安全上限；未移动图片，也未改写任何文档。");
-          return false;
-        }
-        const openReference = preview.updates.find((update) =>
-          workspaceRef.current.tabs.some(
-            ({ session: tabSession }) =>
-              tabSession.path !== null &&
-              pathIsWithinWorkspaceEntry(
-                tabSession.path,
-                folderWorkspace.root,
-                update.documentRelativePath,
-              ),
-          ),
-        );
-        if (openReference !== undefined) {
-          setNotice(
-            `引用文档“${openReference.documentRelativePath}”仍在标签页中打开；请先关闭后再移动图片。`,
-          );
           return false;
         }
         if (preview.updates.length > 0) {
@@ -2509,15 +3891,45 @@ export function AppShell({
           );
           if (!shouldRewrite) return false;
         }
+        linkSync = await prepareOpenLinkSync(
+          openLinkSyncContext(),
+          tabsReferencingImageMove(
+            folderWorkspace.root,
+            sourceRelativePath,
+            preview.updates,
+          ),
+          workspaceRef.current.tabs,
+        );
+        if (
+          Object.keys(linkSync.fingerprints).some(
+            (path) =>
+              !preview.updates.some((update) =>
+                pathIsWithinWorkspaceEntry(
+                  path,
+                  folderWorkspace.root,
+                  update.documentRelativePath,
+                ),
+              ),
+          )
+        )
+          throw new Error(
+            "打开文档的图片引用不在已确认的图片计划中，请检查地址后重试。",
+          );
         const updatedDocuments =
           await documentAdapter.moveWorkspaceImageWithReferences(
             folderWorkspace.root,
             sourceRelativePath,
             destinationRelativePath,
+            {
+              expectedPreview: preview,
+              openDocumentFingerprints: linkSync.fingerprints,
+            },
           );
+        linkSync.apply(updatedDocuments.openUpdates);
         updatedReferenceCount = preview.updates.length;
         updatedReferenceKind = "图片引用";
-        if (updatedDocuments.length > 0) refreshRecentDocuments();
+        if (updatedDocuments.changedDocuments.length > 0)
+          refreshRecentDocuments();
       } else if (
         isWorkspaceMarkdownEntry(entry) ||
         entry.kind === "directory"
@@ -2537,28 +3949,6 @@ export function AppShell({
             sourceRelativePath,
             destinationRelativePath,
           );
-        } else if (entryHasOpenDocument(entry)) {
-          setNotice(
-            `该移动需要更新链接；请先关闭待移动${entry.kind === "directory" ? "目录内" : "的"}的 Markdown 文档。`,
-          );
-          return false;
-        }
-        const openAffectedDocument = preview.updates.find((update) =>
-          workspaceRef.current.tabs.some(
-            ({ session: tabSession }) =>
-              tabSession.path !== null &&
-              pathIsWithinWorkspaceEntry(
-                tabSession.path,
-                folderWorkspace.root,
-                update.documentRelativePath,
-              ),
-          ),
-        );
-        if (openAffectedDocument !== undefined) {
-          setNotice(
-            `受影响文档“${openAffectedDocument.documentRelativePath}”仍在标签页中打开；请先关闭后再移动。`,
-          );
-          return false;
         }
         if (preview.updates.length > 0) {
           const documentCount = new Set(
@@ -2578,11 +3968,36 @@ export function AppShell({
           if (!shouldRewrite) return false;
         }
         if (preview.updates.length > 0) {
-          await documentAdapter.moveWorkspaceDocumentWithLinks(
+          const affectedTabs = workspaceRef.current.tabs.filter(
+            ({ session: current }) =>
+              current.path !== null &&
+              (pathIsWithinWorkspaceEntry(
+                current.path,
+                folderWorkspace.root,
+                sourceRelativePath,
+              ) ||
+                preview.updates.some((update) =>
+                  pathIsWithinWorkspaceEntry(
+                    current.path!,
+                    folderWorkspace.root,
+                    update.documentRelativePath,
+                  ),
+                )),
+          );
+          linkSync = await prepareOpenLinkSync(
+            openLinkSyncContext(),
+            affectedTabs,
+          );
+          const moved = await documentAdapter.moveWorkspaceDocumentWithLinks(
             folderWorkspace.root,
             sourceRelativePath,
             destinationRelativePath,
+            {
+              expectedPreview: preview,
+              openDocumentFingerprints: linkSync.fingerprints,
+            },
           );
+          linkSync.apply(moved.openUpdates);
         }
         updatedReferenceCount = preview.updates.length;
         updatedReferenceKind = "文档链接";
@@ -2611,6 +4026,7 @@ export function AppShell({
       setNotice(`移动工作区条目失败：${getErrorMessage(error)}`);
       return false;
     } finally {
+      linkSync?.unlock();
       setBusy(false);
     }
   }
@@ -2660,30 +4076,14 @@ export function AppShell({
     ) {
       return false;
     }
-    if (
-      workspaceRef.current.tabs.some(({ session: tabSession }) => {
-        const tabPath = tabSession.path;
-        return (
-          tabPath !== null &&
-          isDirty(tabSession) &&
-          folderWorkspace.entries.some(
-            (candidate) =>
-              candidate.kind === "file" &&
-              pathIsWithinWorkspaceEntry(
-                tabPath,
-                folderWorkspace.root,
-                candidate.relativePath,
-              ),
-          )
-        );
-      })
-    ) {
-      setNotice("工作区仍有未保存文档；请先保存，以便准确切换图片引用。");
+    if (autoSaveInFlight.current) {
+      setNotice("自动保存正在完成，请稍后再整理图片。");
       return false;
     }
     const sourceRelativePath = entry.relativePath;
     setBusy(true);
     setNotice(null);
+    let linkSync: OpenLinkSync | null = null;
     try {
       const preview = await documentAdapter.previewWorkspaceImageMove(
         folderWorkspace.root,
@@ -2692,23 +4092,6 @@ export function AppShell({
       );
       if (preview.truncated) {
         setNotice("图片引用预览达到安全上限；未复制图片，也未改写任何文档。");
-        return false;
-      }
-      const openReference = preview.updates.find((update) =>
-        workspaceRef.current.tabs.some(
-          ({ session: tabSession }) =>
-            tabSession.path !== null &&
-            pathIsWithinWorkspaceEntry(
-              tabSession.path,
-              folderWorkspace.root,
-              update.documentRelativePath,
-            ),
-        ),
-      );
-      if (openReference !== undefined) {
-        setNotice(
-          `引用文档“${openReference.documentRelativePath}”仍在标签页中打开；请先关闭后再复制图片并切换引用。`,
-        );
         return false;
       }
       const documentCount = new Set(
@@ -2728,11 +4111,21 @@ export function AppShell({
           : `复制图片将切换 ${documentCount} 个文档中的 ${preview.updates.length} 个引用：\n\n${examples}${remainder > 0 ? `\n\n另有 ${remainder} 个引用…` : ""}\n\n原图片会保留，确定继续吗？`,
       );
       if (!shouldRewrite) return false;
-      await documentAdapter.copyWorkspaceImageWithReferences(
+      linkSync = await prepareOpenLinkSync(
+        openLinkSyncContext(),
+        tabsReferencingWorkspaceUpdates(folderWorkspace.root, preview.updates),
+        workspaceRef.current.tabs,
+      );
+      const result = await documentAdapter.copyWorkspaceImageWithReferences(
         folderWorkspace.root,
         sourceRelativePath,
         destinationRelativePath,
+        {
+          expectedPreview: preview,
+          openDocumentFingerprints: linkSync.fingerprints,
+        },
       );
+      linkSync.apply(result.openUpdates);
       const refreshed = await documentAdapter.refreshWorkspace(
         folderWorkspace.root,
       );
@@ -2746,6 +4139,7 @@ export function AppShell({
       setNotice(`复制图片并切换引用失败：${getErrorMessage(error)}`);
       return false;
     } finally {
+      linkSync?.unlock();
       setBusy(false);
     }
   }
@@ -2754,29 +4148,13 @@ export function AppShell({
     destinationRelativePath: string,
   ): Promise<boolean> {
     if (!documentAdapter || folderWorkspace === null || busy) return false;
-    if (
-      workspaceRef.current.tabs.some(({ session: tabSession }) => {
-        const tabPath = tabSession.path;
-        return (
-          tabPath !== null &&
-          isDirty(tabSession) &&
-          folderWorkspace.entries.some(
-            (candidate) =>
-              candidate.kind === "file" &&
-              pathIsWithinWorkspaceEntry(
-                tabPath,
-                folderWorkspace.root,
-                candidate.relativePath,
-              ),
-          )
-        );
-      })
-    ) {
-      setNotice("工作区仍有未保存文档；请先保存，以便准确归拢图片引用。");
+    if (autoSaveInFlight.current) {
+      setNotice("自动保存正在完成，请稍后再整理图片。");
       return false;
     }
     setBusy(true);
     setNotice(null);
+    let linkSync: OpenLinkSync | null = null;
     try {
       const preview = await documentAdapter.previewWorkspaceImageConsolidation(
         folderWorkspace.root,
@@ -2789,23 +4167,6 @@ export function AppShell({
       if (preview.copies.length === 0) {
         setNotice(`所有本地引用图片都已位于“${destinationRelativePath}”中。`);
         return true;
-      }
-      const openReference = preview.updates.find((update) =>
-        workspaceRef.current.tabs.some(
-          ({ session: tabSession }) =>
-            tabSession.path !== null &&
-            pathIsWithinWorkspaceEntry(
-              tabSession.path,
-              folderWorkspace.root,
-              update.documentRelativePath,
-            ),
-        ),
-      );
-      if (openReference !== undefined) {
-        setNotice(
-          `引用文档“${openReference.documentRelativePath}”仍在标签页中打开；请先关闭后再归拢图片。`,
-        );
-        return false;
       }
       const examples = preview.copies
         .slice(0, 5)
@@ -2822,11 +4183,18 @@ export function AppShell({
         `将复制 ${preview.copies.length} 张图片到“${destinationRelativePath}”，并切换 ${documentCount} 个文档中的 ${preview.updates.length} 个引用：\n\n${examples}${remainder > 0 ? `\n另有 ${remainder} 张图片…` : ""}\n\n原图片会保留，确定继续吗？`,
       );
       if (!confirmed) return false;
-      await documentAdapter.consolidateWorkspaceImages(
+      linkSync = await prepareOpenLinkSync(
+        openLinkSyncContext(),
+        tabsReferencingWorkspaceUpdates(folderWorkspace.root, preview.updates),
+        workspaceRef.current.tabs,
+      );
+      const result = await documentAdapter.consolidateWorkspaceImages(
         folderWorkspace.root,
         destinationRelativePath,
         preview,
+        linkSync.fingerprints,
       );
+      linkSync.apply(result.openUpdates);
       const refreshed = await documentAdapter.refreshWorkspace(
         folderWorkspace.root,
       );
@@ -2840,6 +4208,7 @@ export function AppShell({
       setNotice(`归拢工作区图片失败：${getErrorMessage(error)}`);
       return false;
     } finally {
+      linkSync?.unlock();
       setBusy(false);
     }
   }
@@ -2961,66 +4330,141 @@ export function AppShell({
     setNotice(null);
   }
 
-  async function closeDocument(id: string) {
-    if (busy) return;
-    const currentWorkspace = workspaceRef.current;
-    const tab = currentWorkspace.tabs.find((candidate) => candidate.id === id);
-    if (tab === undefined) return;
-    if (isDirty(tab.session)) {
-      try {
-        const shouldClose = await confirmAction(
-          `“${getDocumentName(tab.session.path)}”尚未保存。确定要关闭并放弃更改吗？`,
-        );
-        if (!shouldClose) return;
-      } catch (error) {
-        setNotice(`无法显示关闭确认：${getErrorMessage(error)}`);
-        return;
+  async function closeDocument(id: string, focusEditor = false) {
+    if (busyRef.current || pendingDocumentCloses.current.has(id)) return;
+    const requested = workspaceRef.current.tabs.find((tab) => tab.id === id);
+    if (requested === undefined) return;
+    pendingDocumentCloses.current.add(id);
+    try {
+      if (isDirty(requested.session)) {
+        const text =
+          editors.current.get(id)?.editor.getText() ??
+          pendingTexts.current.get(id);
+        try {
+          const shouldClose = await confirmAction(
+            `“${getDocumentName(requested.session.path)}”尚未保存。确定要关闭并放弃更改吗？`,
+          );
+          if (!shouldClose) return;
+        } catch (error) {
+          setNotice(`无法显示关闭确认：${getErrorMessage(error)}`);
+          return;
+        }
+        const latest = workspaceRef.current.tabs.find((tab) => tab.id === id);
+        if (!latest) return;
+        const latestText =
+          editors.current.get(id)?.editor.getText() ??
+          pendingTexts.current.get(id);
+        if (
+          latest.session.path !== requested.session.path ||
+          latest.session.currentRevision !==
+            requested.session.currentRevision ||
+          latestText !== text
+        ) {
+          setNotice(
+            "文档在关闭确认期间已变化，已保留最新内容。请重新关闭以确认。",
+          );
+          return;
+        }
       }
-    }
-
-    const closingEditor = editors.current.get(id);
-    closingEditor?.editor.destroy();
-    closingEditor?.host.remove();
-    if (editor.current === closingEditor?.editor) editor.current = null;
-    editors.current.delete(id);
-    pendingTexts.current.delete(id);
-    pendingPositions.current.delete(id);
-    clearDocumentConflict(id);
-    lastRecoverySignature.current = null;
-
-    if (currentWorkspace.tabs.length === 1) {
-      const replacement = createUntitledSession(globalThis.crypto.randomUUID());
-      pendingTexts.current.set(replacement.id, "");
-      updateStandbyDocumentId(replacement.id);
-      dispatchWorkspace({ type: "replace", session: replacement });
-    } else {
-      const remainingTabs = currentWorkspace.tabs.filter(
-        (candidate) => candidate.id !== id,
+      if (busyRef.current) return;
+      // Confirmation can outlive tab additions, removals or activation changes.
+      const currentWorkspace = workspaceRef.current;
+      const tab = currentWorkspace.tabs.find(
+        (candidate) => candidate.id === id,
       );
-      pendingTabFocusId.current =
-        currentWorkspace.activeId === id
-          ? (remainingTabs[
-              Math.min(
-                currentWorkspace.tabs.findIndex(
-                  (candidate) => candidate.id === id,
-                ),
-                remainingTabs.length - 1,
-              )
-            ]?.id ?? null)
-          : currentWorkspace.activeId;
-      dispatchWorkspace({ type: "close", id });
-    }
-    if (documentAdapter && tab.session.path !== null) {
-      try {
-        await documentAdapter.releaseDocumentAuthorization(tab.session.path);
-      } catch (error) {
-        setNotice(
-          `关闭了标签页，但释放文件授权失败：${getErrorMessage(error)}`,
+      if (!tab) return;
+      const closingEditor = editors.current.get(id);
+      closingEditor?.editor.destroy();
+      closingEditor?.host.remove();
+      if (editor.current === closingEditor?.editor) editor.current = null;
+      editors.current.delete(id);
+      pendingTexts.current.delete(id);
+      pendingPositions.current.delete(id);
+      clearDocumentConflict(id);
+      lastRecoverySignature.current = null;
+
+      if (currentWorkspace.tabs.length === 1) {
+        const replacement = createUntitledSession(
+          globalThis.crypto.randomUUID(),
         );
-        return;
+        pendingTexts.current.set(replacement.id, "");
+        updateStandbyDocumentId(replacement.id);
+        dispatchWorkspace({ type: "replace", session: replacement });
+      } else {
+        const remainingTabs = currentWorkspace.tabs.filter(
+          (candidate) => candidate.id !== id,
+        );
+        pendingTabFocusId.current = focusEditor
+          ? null
+          : currentWorkspace.activeId === id
+            ? (remainingTabs[
+                Math.min(
+                  currentWorkspace.tabs.findIndex(
+                    (candidate) => candidate.id === id,
+                  ),
+                  remainingTabs.length - 1,
+                )
+              ]?.id ?? null)
+            : currentWorkspace.activeId;
+        dispatchWorkspace({ type: "close", id });
       }
+      if (documentAdapter && tab.session.path !== null) {
+        const path = tab.session.path;
+        updateClosedFilePaths(
+          rememberClosedFile(closedFilePathsRef.current, path),
+        );
+        const release = Promise.resolve().then(() =>
+          documentAdapter.releaseDocumentAuthorization(path, true),
+        );
+        closingFileReleases.current.set(path, release);
+        try {
+          await release;
+        } catch (error) {
+          setNotice(
+            `关闭了标签页，但释放文件授权失败：${getErrorMessage(error)}`,
+          );
+          return;
+        } finally {
+          if (closingFileReleases.current.get(path) === release)
+            closingFileReleases.current.delete(path);
+        }
+      }
+      setNotice(null);
+    } finally {
+      pendingDocumentCloses.current.delete(id);
     }
-    setNotice(null);
+  }
+
+  function closeActiveDocument() {
+    const id = workspaceRef.current.activeId;
+    if (
+      !recoveryReady ||
+      standbyDocumentIdRef.current === id ||
+      editor.current?.isComposing()
+    )
+      return;
+    void closeDocument(id, true);
+  }
+
+  function navigateDocument(direction: -1 | 1) {
+    if (
+      busyRef.current ||
+      !recoveryReady ||
+      standbyDocumentIdRef.current !== null ||
+      editor.current?.isComposing()
+    )
+      return;
+    setTabMenu(null);
+    document
+      .querySelectorAll<HTMLDetailsElement>(
+        ".titlebar-actions > details[open], .editor-toolbar details[open]",
+      )
+      .forEach((menu) => {
+        menu.open = false;
+      });
+    // Derive each move inside the reducer, including multiple queued moves
+    // before React has committed the next workspace reference.
+    dispatchWorkspace({ type: "cycle", direction });
   }
 
   function activateTabAt(index: number) {
@@ -3051,39 +4495,15 @@ export function AppShell({
     activateTabAt(nextIndex);
   }
 
-  function handleToolbarKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
-      return;
-    }
-    const buttons = Array.from(
-      event.currentTarget.querySelectorAll<HTMLButtonElement>(
-        "button[data-toolbar-index]:not(:disabled)",
-      ),
-    );
-    if (buttons.length === 0) return;
-    const currentIndex = buttons.findIndex((button) => button === event.target);
-    if (currentIndex < 0) return;
-
-    let nextIndex: number;
-    if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = buttons.length - 1;
-    else if (event.key === "ArrowLeft") {
-      nextIndex = (currentIndex - 1 + buttons.length) % buttons.length;
-    } else {
-      nextIndex = (currentIndex + 1) % buttons.length;
-    }
-    event.preventDefault();
-    const button = buttons[nextIndex];
-    if (button === undefined) return;
-    const toolbarIndex = Number(button.dataset.toolbarIndex);
-    if (Number.isInteger(toolbarIndex)) setToolbarFocusIndex(toolbarIndex);
-    button.focus();
-  }
-
   function handleDisclosureKeyDown(
     event: ReactKeyboardEvent<HTMLDetailsElement>,
   ) {
-    if (event.key !== "Escape" || !event.currentTarget.open) return;
+    if (
+      event.key !== "Escape" ||
+      !event.currentTarget.open ||
+      isImeComposing(event.nativeEvent)
+    )
+      return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.open = false;
@@ -3093,6 +4513,7 @@ export function AppShell({
   function handleTopMenuToggle(event: SyntheticEvent<HTMLDetailsElement>) {
     if (!event.currentTarget.open) return;
     const current = event.currentTarget;
+    if (current.classList.contains("export-menu")) void loadDocxReference();
     document
       .querySelectorAll<HTMLDetailsElement>(".titlebar-actions > details[open]")
       .forEach((menu) => {
@@ -3149,9 +4570,7 @@ export function AppShell({
       return;
     try {
       if (action === "copyPath") {
-        const path = tab.session.path
-          .replace(/^\\\\\?\\UNC\\/iu, "\\\\")
-          .replace(/^\\\\\?\\/u, "");
+        const path = displayLocalPath(tab.session.path);
         await navigator.clipboard.writeText(path);
         setNotice("已复制文件路径");
       } else {
@@ -3169,7 +4588,10 @@ export function AppShell({
     if (tabMenu === null) return;
     const id = tabMenu.documentId;
     if (action === "rename") openRenameDocument(id);
-    else {
+    else if (action === "revealInWorkspace") {
+      closeTabMenu(false);
+      locateWorkspaceEntry(tabMenuWorkspaceEntry);
+    } else {
       closeTabMenu();
       void runDocumentPathAction(action, id);
     }
@@ -3232,6 +4654,108 @@ export function AppShell({
     setConflictDisk(null);
     setConflictError(null);
     window.requestAnimationFrame(() => editor.current?.focus());
+  }
+
+  function applyConflictHunk(hunk: DocumentDiffHunk, expectedCurrent: string) {
+    const sourceEditor = editor.current;
+    if (
+      busy ||
+      conflictLoading ||
+      session.readOnly ||
+      !sourceEditor ||
+      conflictDisk === null
+    )
+      return;
+    const current = sourceEditor.getText();
+    const fresh = compareDocumentText(current, conflictDisk.text).hunks.find(
+      (candidate) =>
+        candidate.from === hunk.from &&
+        candidate.to === hunk.to &&
+        candidate.insert === hunk.insert,
+    );
+    if (current !== expectedCurrent || !fresh) {
+      setConflictError("当前编辑或差异已变化，请重新查看后选择片段。");
+      return;
+    }
+    sourceEditor.applyTextChange(fresh, "input.merge");
+    setConflictError(null);
+  }
+
+  async function saveMergedDocument() {
+    const target = conflictTarget;
+    const compared = conflictDisk;
+    const tab = workspaceRef.current.tabs.find(
+      ({ id }) => id === target?.documentId,
+    );
+    const sourceEditor =
+      target === null
+        ? undefined
+        : editors.current.get(target.documentId)?.editor;
+    if (
+      !documentAdapter ||
+      busy ||
+      conflictLoading ||
+      target === null ||
+      compared === null ||
+      !sourceEditor ||
+      tab?.session.path !== target.path ||
+      tab.session.readOnly
+    )
+      return;
+    if (autoSaveInFlight.current) {
+      setConflictError("自动保存正在完成，请稍后重试。");
+      return;
+    }
+    const current = sourceEditor.getText();
+    const diff = compareDocumentText(current, compared.text);
+    if (
+      compared.session.readOnly ||
+      diff.simplified ||
+      diff.truncated ||
+      compared.session.diskFingerprint === null
+    ) {
+      setConflictError("磁盘版本不能安全合并，请另存副本或重新载入。");
+      return;
+    }
+    setBusy(true);
+    setConflictError(null);
+    try {
+      const savePoint = sourceEditor.captureSavePoint();
+      const saved = await documentAdapter.saveDocument({
+        path: target.path,
+        bytes: encodeDocument(
+          normalizeLineEndings(current, tab.session.lineEnding),
+          tab.session,
+        ),
+        expectedFingerprint: compared.session.diskFingerprint,
+      });
+      dispatchWorkspace({
+        type: "save",
+        id: target.documentId,
+        path: saved.path,
+        diskFingerprint: saved.diskFingerprint,
+        revision: tab.session.currentRevision,
+        ...(editors.current.get(target.documentId) === undefined
+          ? {}
+          : {
+              atSavePoint: editors.current
+                .get(target.documentId)!
+                .editor.recordSavePoint(savePoint),
+            }),
+      });
+      autoSavePausedDocuments.current.delete(target.documentId);
+      clearDocumentConflict(target.documentId);
+      closeDocumentConflict();
+      setNotice("已安全保存合并结果；正文修改仍可撤销。");
+    } catch (error) {
+      setConflictError(
+        error instanceof DocumentConflictError
+          ? "磁盘内容在比较后再次变化，未覆盖文件。请刷新磁盘内容后重新检查；当前编辑仍保留。"
+          : `保存合并结果失败：${getErrorMessage(error)}。当前编辑仍保留。`,
+      );
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function reloadConflictedDocument() {
@@ -3307,6 +4831,31 @@ export function AppShell({
     }
   }
 
+  function openLinkSyncContext(): OpenLinkSyncContext {
+    if (!documentAdapter) throw new Error("文档适配器不可用");
+    return {
+      adapter: documentAdapter,
+      getTabs: () => workspaceRef.current.tabs,
+      editors: editors.current,
+      pendingTexts: pendingTexts.current,
+      onPendingEdit: (id, text) =>
+        dispatchWorkspace({ type: "edit", id, text }),
+      onSynchronized: (id, update) => {
+        const sourceEditor = editors.current.get(id)?.editor;
+        if (sourceEditor)
+          sourceEditor.recordSavePoint(sourceEditor.captureSavePoint());
+        dispatchWorkspace({
+          type: "syncedLinks",
+          id,
+          path: update.path,
+          diskFingerprint: update.diskFingerprint,
+        });
+        clearDocumentConflict(id);
+        autoSavePausedDocuments.current.delete(id);
+      },
+    };
+  }
+
   async function renameCurrentDocument(newName: string) {
     const target = renameDocumentTarget;
     const tab = getActiveWorkspaceTab(workspaceRef.current);
@@ -3326,6 +4875,8 @@ export function AppShell({
     }
     setBusy(true);
     setRenameDocumentError(null);
+    let linkSync: OpenLinkSync | null = null;
+    let renamedSuccessfully = false;
     try {
       const folder = folderWorkspaceRef.current;
       const original = target.path;
@@ -3347,6 +4898,7 @@ export function AppShell({
         getDocumentName(original).toLocaleLowerCase() ===
           newName.toLocaleLowerCase();
       let expectedLinkPreview: WorkspaceDocumentMovePreview | undefined;
+      let affectedTabs: typeof workspaceRef.current.tabs = [];
       if (inWorkspace && !caseOnlyRename) {
         const relativePath = normalizedPath.slice(rootPrefix.length);
         const destinationPath = `${relativePath.slice(0, relativePath.lastIndexOf("/") + 1)}${newName}`;
@@ -3358,20 +4910,26 @@ export function AppShell({
           );
         if (expectedLinkPreview.truncated)
           throw new Error("链接检查达到安全上限，未重命名文件。");
-        const affectedOpen = expectedLinkPreview.updates.find((update) =>
-          workspaceRef.current.tabs.some(
-            ({ session: current }) =>
-              current.path !== null &&
+        affectedTabs = workspaceRef.current.tabs.filter(
+          ({ session: current }) =>
+            current.path !== null &&
+            expectedLinkPreview!.updates.some((update) =>
               pathIsWithinWorkspaceEntry(
-                current.path,
+                current.path!,
                 folder.root,
                 update.documentRelativePath,
               ),
-          ),
+            ),
         );
-        if (affectedOpen !== undefined)
+        const unsafeTab = affectedTabs.find(
+          ({ session: current }) =>
+            isDirty(current) ||
+            current.readOnly ||
+            current.diskFingerprint === null,
+        );
+        if (unsafeTab !== undefined)
           throw new Error(
-            `需要更新链接的文档“${affectedOpen.documentRelativePath}”仍在标签页中打开；请先关闭后使用工作区的“移动 / 重命名”。`,
+            `需要更新链接的文档“${getDocumentName(unsafeTab.session.path)}”有未保存编辑或为只读；请先保存并解决只读状态后重试。`,
           );
         if (
           expectedLinkPreview.updates.length > 0 &&
@@ -3387,21 +4945,24 @@ export function AppShell({
         )
           return;
       }
+      linkSync = await prepareOpenLinkSync(openLinkSyncContext(), affectedTabs);
       const renamed = await documentAdapter.renameDocument({
         path: original,
         newName,
         expectedFingerprint: tab.session.diskFingerprint,
+        openDocumentFingerprints: linkSync.fingerprints,
         ...(expectedLinkPreview === undefined
           ? {}
           : { workspaceRoot: folder!.root, expectedLinkPreview }),
       });
+      linkSync.apply(renamed.openUpdates);
       // Relocation retains dirty revisions, editor history, selection and text.
       dispatchWorkspace({
         type: "relocate",
         relocations: [{ fromPath: original, toPath: renamed.path }],
       });
       setRenameDocumentTarget(null);
-      window.requestAnimationFrame(() => editor.current?.focus());
+      renamedSuccessfully = true;
       refreshRecentDocuments();
       setNotice(
         `已重命名为“${newName}”${expectedLinkPreview?.updates.length ? `，并更新 ${expectedLinkPreview.updates.length} 个文档链接` : ""}。`,
@@ -3420,7 +4981,10 @@ export function AppShell({
     } catch (problem) {
       setRenameDocumentError(getErrorMessage(problem));
     } finally {
+      linkSync?.unlock();
       setBusy(false);
+      if (renamedSuccessfully)
+        window.requestAnimationFrame(() => editor.current?.focus());
     }
   }
 
@@ -3441,6 +5005,7 @@ export function AppShell({
     setBusy(true);
     setNotice(null);
     try {
+      const savePoint = sourceEditor.captureSavePoint();
       const bytes = encodeDocument(
         normalizeLineEndings(sourceEditor.getText(), session.lineEnding),
         session,
@@ -3474,6 +5039,13 @@ export function AppShell({
         path: saved.path,
         diskFingerprint: saved.diskFingerprint,
         revision: revisionBeingSaved,
+        ...(editors.current.get(documentId) === undefined
+          ? {}
+          : {
+              atSavePoint: editors.current
+                .get(documentId)!
+                .editor.recordSavePoint(savePoint),
+            }),
       });
       autoSavePausedDocuments.current.delete(documentId);
       clearDocumentConflict(documentId);
@@ -3491,7 +5063,16 @@ export function AppShell({
         .catch((error: unknown) => {
           setNotice(`刷新最近文件失败：${getErrorMessage(error)}`);
         });
-      setNotice(authorizationWarning ?? "已安全保存");
+      setNotice(
+        authorizationWarning ?? {
+          documentId,
+          revision:
+            workspaceRef.current.tabs.find(({ id }) => id === documentId)
+              ?.session.currentRevision ?? revisionBeingSaved,
+          path: saved.path,
+          diskFingerprint: saved.diskFingerprint,
+        },
+      );
       return true;
     } catch (error) {
       setNotice(`保存失败：${getErrorMessage(error)}`);
@@ -3516,46 +5097,173 @@ export function AppShell({
   async function createCurrentExport(
     style: HtmlExportStyle = "styled",
     preview = false,
-  ): Promise<{ html: string; suggestedName: string }> {
+    docxPage?: { readonly widthPoints: number; readonly heightPoints: number },
+    paginate = true,
+  ): Promise<{
+    html: string;
+    suggestedName: string;
+    metadata?: ExportDocumentMetadata;
+    warnings: readonly string[];
+  }> {
     const sourceEditor = editor.current;
     if (sourceEditor === null) throw new Error("编辑器尚未就绪");
     const title = getDocumentName(session.path);
-    let body = renderMarkdownToSafeHtml(
-      sourceEditor.getText(),
-      window,
-      undefined,
-      preview,
-    );
-    body = await resolveSafeHtmlMathExpressions(
-      body,
-      async (source, displayMode) => {
-        const { renderKatexMathMl } = await import("@mdeditor/renderers/katex");
-        return renderKatexMathMl(source, displayMode);
-      },
-    );
-    body = await resolveSafeHtmlMermaidDiagrams(body, async (source) => {
-      const { renderMermaidDataUrl } =
-        await import("@mdeditor/renderers/mermaid");
-      return renderMermaidDataUrl(source);
-    });
-    body = await resolveSafeHtmlImageSources(body, async (source) => {
-      if (!isRelativeLocalImageSource(source)) return null;
-      const resolved = await resolveWorkspaceImage(activeDocumentId, source);
-      if (resolved === null) return null;
-      return resolved;
-    });
-    return {
-      html: createSafeHtmlDocument({
+    const source = sourceEditor.getText();
+    let continuationFallbacks = 0;
+    const margins = { normal: 20, narrow: 10, wide: 30 };
+    const dimensions =
+      settings.printLayout.pageSize === "A4" ? [210, 297] : [215.9, 279.4];
+    const landscape = settings.printLayout.orientation === "landscape";
+    const contentWidth =
+      ((dimensions[landscape ? 1 : 0]! -
+        2 * margins[settings.printLayout.margin]) *
+        72) /
+      25.4;
+    const contentHeight =
+      ((dimensions[landscape ? 0 : 1]! -
+        2 * margins[settings.printLayout.margin]) *
+        72) /
+        25.4 -
+      30;
+    const continuationPage =
+      settings.paginateFlowcharts &&
+      paginate &&
+      !preview &&
+      (style === "styled" || docxPage)
+        ? docxPage
+          ? {
+              ...docxPage,
+              firstPartHeightPoints: Math.min(100, docxPage.heightPoints),
+            }
+          : {
+              widthPoints: contentWidth,
+              heightPoints: contentHeight,
+              firstPartHeightPoints: landscape
+                ? Math.min(100, contentHeight)
+                : contentHeight / 2,
+            }
+        : undefined;
+    const readInformation = readDocumentInformation(source);
+    const information =
+      readInformation.status === "ready"
+        ? readInformation.information
+        : undefined;
+    const createHtml = (body: string) =>
+      createSafeHtmlDocument({
         body,
+        information,
         documentThemeCss:
           style === "styled" ? activeDocumentTheme?.css : undefined,
         printLayout: settings.printLayout,
         style,
-        theme: resolveExportTheme(settings.theme),
+        theme: exportTheme,
         title,
         trustedDocumentCss:
           style === "styled" ? activeTrustedDocumentCss?.css : undefined,
-      }),
+      });
+    let body = renderMarkdownToSafeHtml(
+      source,
+      window,
+      writingMarkdownProfile(settings.scriptDelimiters),
+      preview,
+      {
+        preserveSoftLineBreaks: settings.preserveSoftLineBreaks,
+        preserveConsecutiveSpaces: settings.preserveConsecutiveSpaces,
+      },
+    );
+    const resolveMath = async (source: string, displayMode: boolean) => {
+      const { renderKatexMathMl } = await import("@mdeditor/renderers/katex");
+      return renderKatexMathMl(source, displayMode);
+    };
+    const resolveExportImage = async (source: string) => {
+      if (!isRelativeLocalImageSource(source)) return null;
+      return resolveWorkspaceImage(activeDocumentId, source);
+    };
+    if (preview) {
+      body = await resolveSafeHtmlResources(body, {
+        math: resolveMath,
+        mermaid: async (source) => {
+          const { renderMermaidExport } =
+            await import("@mdeditor/renderers/mermaid");
+          return (await renderMermaidExport(source)).dataUrl;
+        },
+        image: resolveExportImage,
+      });
+    } else {
+      body = await resolveSafeHtmlMathExpressions(body, resolveMath);
+      const measurePrint =
+        continuationPage !== undefined && docxPage === undefined;
+      if (measurePrint)
+        body = await resolveSafeHtmlImageSources(body, resolveExportImage);
+      const probe = measurePrint
+        ? await createPrintLayoutProbe(
+            createHtml(""),
+            dimensions[landscape ? 1 : 0]!,
+            dimensions[landscape ? 0 : 1]!,
+            margins[settings.printLayout.margin],
+          )
+        : null;
+      try {
+        body = await resolveSafeHtmlMermaidDiagrams(
+          body,
+          async (source, canPaginate, precedingHtml) => {
+            const { renderMermaidExport } =
+              await import("@mdeditor/renderers/mermaid");
+            let diagramPage = continuationPage;
+            if (
+              diagramPage &&
+              canPaginate !== false &&
+              probe &&
+              precedingHtml
+            ) {
+              const available = await probe.measureRemainder(precedingHtml);
+              if (available !== null)
+                diagramPage = {
+                  ...diagramPage,
+                  firstPartHeightPoints: Math.min(
+                    available,
+                    diagramPage.heightPoints,
+                  ),
+                };
+            }
+            const rendered = await renderMermaidExport(
+              source,
+              canPaginate === false ? undefined : diagramPage,
+            );
+            if (
+              continuationPage &&
+              (rendered.fallback || canPaginate === false)
+            )
+              continuationFallbacks++;
+            return continuationPage && canPaginate !== false
+              ? rendered
+              : rendered.dataUrl;
+          },
+        );
+      } finally {
+        probe?.dispose();
+      }
+      body = await resolveSafeHtmlImageSources(
+        body,
+        measurePrint ? () => Promise.resolve(null) : resolveExportImage,
+      );
+    }
+    return {
+      warnings: continuationFallbacks
+        ? [
+            `${continuationFallbacks} 张图表保留整图缩放；当前页面不足以清晰续接，或位于表格、脚注等受限区域`,
+          ]
+        : [],
+      metadata: information
+        ? {
+            title: information.title,
+            authors: information.authors,
+            subject: information.subject,
+            description: information.description,
+            keywords: information.keywords,
+          }
+        : undefined,
+      html: createHtml(body),
       suggestedName: createHtmlExportName(title, style),
     };
   }
@@ -3603,8 +5311,12 @@ export function AppShell({
     activeDocumentTheme?.css,
     activeTrustedDocumentCss?.css,
     dirtyTabSignature,
+    exportTheme,
     recoveryReady,
     settings.printLayout,
+    settings.preserveSoftLineBreaks,
+    settings.preserveConsecutiveSpaces,
+    settings.scriptDelimiters,
     settings.theme,
     viewLayout,
     session.currentRevision,
@@ -3618,13 +5330,18 @@ export function AppShell({
       const exported = await createCurrentExport(style);
       if (documentAdapter === undefined) {
         downloadHtml(exported.html, exported.suggestedName);
-        setNotice("HTML 导出已下载");
+        setNotice(
+          `HTML 导出已下载${exported.warnings.length ? `。提示：${exported.warnings.join("；")}` : ""}`,
+        );
       } else {
         const path = await documentAdapter.exportHtml({
           bytes: new TextEncoder().encode(exported.html),
           suggestedName: exported.suggestedName,
         });
-        if (path !== null) setNotice(`HTML 已导出：${path}`);
+        if (path !== null)
+          setNotice(
+            `HTML 已导出：${path}${exported.warnings.length ? `。提示：${exported.warnings.join("；")}` : ""}`,
+          );
       }
     } catch (error) {
       setNotice(`HTML 导出失败：${getErrorMessage(error)}`);
@@ -3638,7 +5355,12 @@ export function AppShell({
     setBusy(true);
     setNotice(null);
     try {
-      const exported = await createCurrentExport("styled");
+      const exported = await createCurrentExport(
+        "styled",
+        false,
+        undefined,
+        false,
+      );
       const bytes = await renderSafeHtmlToPng(
         exported.html,
         settings.imageExportScale,
@@ -3663,25 +5385,116 @@ export function AppShell({
     }
   }
 
+  async function loadDocxReference() {
+    if (!documentAdapter || docxReferenceLoading || busy) return;
+    setDocxReferenceLoading(true);
+    try {
+      setDocxReference(await documentAdapter.getDocxReferenceTemplate());
+      setDocxReferenceError(null);
+    } catch (error) {
+      setDocxReferenceError(getErrorMessage(error));
+    } finally {
+      setDocxReferenceLoading(false);
+    }
+  }
+
+  async function importDocxReference(file: File) {
+    if (!documentAdapter || busy || docxReferenceLoading || !recoveryReady)
+      return;
+    setBusy(true);
+    try {
+      if (file.size > 16 * 1024 * 1024) throw new Error("DOCX 模板最多 16 MiB");
+      const template = await documentAdapter.importDocxReferenceTemplate({
+        fileName: file.name,
+        bytes: new Uint8Array(await file.arrayBuffer()),
+      });
+      setDocxReference(template);
+      setDocxReferenceError(null);
+      setNotice(`已选择 DOCX 模板：${template.name}`);
+    } catch (error) {
+      setNotice(`DOCX 模板选择失败：${getErrorMessage(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearDocxReference() {
+    if (!documentAdapter || busy || docxReferenceLoading || !recoveryReady)
+      return;
+    setBusy(true);
+    try {
+      await documentAdapter.clearDocxReferenceTemplate();
+      setDocxReference(null);
+      setDocxReferenceError(null);
+      setNotice("DOCX 已恢复默认样式");
+    } catch (error) {
+      setNotice(`DOCX 模板移除失败：${getErrorMessage(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function exportDocx() {
     if (busy || !recoveryReady || documentAdapter === undefined) return;
     setBusy(true);
     setNotice(null);
     try {
+      // Shortcuts can run before the export menu opens; always use the current persisted reference.
+      const reference = await documentAdapter.getDocxReferenceTemplate();
+      setDocxReference(reference);
+      setDocxReferenceError(null);
       const status = await documentAdapter.getPandocStatus();
       setPandocStatus(status);
       if (!status.available) {
         setNotice("未检测到 Pandoc；安装后重启 MDEditor 再导出 DOCX。");
         return;
       }
-      const exported = await createCurrentExport("unstyled");
-      const path = await documentAdapter.exportDocx({
+      let pageBounds:
+        | { readonly widthPoints: number; readonly heightPoints: number }
+        | undefined;
+      if (settings.paginateFlowcharts) {
+        if (!documentAdapter.getDocxExportPageBounds)
+          throw new Error("当前桌面环境不支持读取流程图分页所需的模板尺寸");
+        pageBounds = await documentAdapter.getDocxExportPageBounds(
+          reference?.id ?? null,
+        );
+      }
+      const exported = await createCurrentExport("unstyled", false, pageBounds);
+      const result = await documentAdapter.exportDocx({
         bytes: prepareSafeHtmlForDocx(exported.html),
         suggestedName: createDocxExportName(getDocumentName(session.path)),
+        referenceTemplateId: reference?.id ?? null,
+        ...(exported.metadata ? { metadata: exported.metadata } : {}),
       });
-      if (path !== null) setNotice(`DOCX 已导出：${path}`);
+      if (result !== null)
+        setNotice(
+          `DOCX 已导出：${result.path}${result.warnings.length + exported.warnings.length > 0 ? `。提示：${[...result.warnings, ...exported.warnings].join("；")}` : ""}`,
+        );
     } catch (error) {
       setNotice(`DOCX 导出失败：${getErrorMessage(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportPdf() {
+    if (busy || !recoveryReady || documentAdapter?.exportPdf === undefined)
+      return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const exported = await createCurrentExport();
+      const path = await documentAdapter.exportPdf({
+        bytes: new TextEncoder().encode(exported.html),
+        suggestedName: exported.suggestedName.replace(/\.html$/iu, ".pdf"),
+        ...(exported.metadata ? { metadata: exported.metadata } : {}),
+      });
+      if (path !== null)
+        setNotice(
+          `PDF 已导出：${path}${exported.warnings.length ? `。提示：${exported.warnings.join("；")}` : ""}`,
+        );
+    } catch (error) {
+      setNotice(`PDF 导出失败：${getErrorMessage(error)}`);
     } finally {
       setBusy(false);
     }
@@ -3692,8 +5505,11 @@ export function AppShell({
     setBusy(true);
     setNotice(null);
     try {
-      printHtml((await createCurrentExport()).html);
-      setNotice("已打开系统打印，可选择另存为 PDF");
+      const exported = await createCurrentExport();
+      await printSafeHtml(exported.html);
+      setNotice(
+        `已打开系统打印，可选择另存为 PDF${exported.warnings.length ? `。提示：${exported.warnings.join("；")}` : ""}`,
+      );
     } catch (error) {
       setNotice(`打印失败：${getErrorMessage(error)}`);
     } finally {
@@ -3701,9 +5517,1441 @@ export function AppShell({
     }
   }
 
+  function requestWritingInsertion(
+    kind: NonNullable<typeof writingInsertion>["kind"],
+    subject: {
+      readonly codeFence?: CodeFenceRange;
+      readonly link?: MarkdownLinkTarget;
+      readonly footnoteReference?: boolean;
+    } = {},
+  ) {
+    const current = editor.current;
+    if (!current || !recoveryReady || busy || session.readOnly) return;
+    if (
+      (kind === "link" ||
+        kind === "alert" ||
+        kind === "diagramEdit" ||
+        kind === "formulaEdit" ||
+        kind === "footnote" ||
+        kind === "textSnippets" ||
+        kind === "writingSymbols") &&
+      current.isComposing()
+    )
+      return;
+    const link =
+      kind === "link" ? (subject.link ?? current.getLinkTarget()) : null;
+    const initiallyReuseFootnote =
+      kind === "footnote" && Boolean(subject.footnoteReference);
+    const footnote =
+      kind === "footnote"
+        ? current.getFootnoteTarget(
+            initiallyReuseFootnote ? "reference" : "default",
+          )
+        : null;
+    const alert = kind === "alert" ? current.getAlertTarget() : null;
+    const diagramEdit =
+      kind === "diagramEdit" ? current.getDiagramEditTarget() : null;
+    if (kind === "diagramEdit" && !diagramEdit) {
+      setNotice("请将光标放到已闭合的 Mermaid 图表中。");
+      return;
+    }
+    const formulaEdit =
+      kind === "formulaEdit" ? current.getFormulaEditTarget() : null;
+    if (kind === "formulaEdit" && !formulaEdit) {
+      setNotice("请将光标放到完整的 LaTeX 公式中。");
+      return;
+    }
+    const tableResize =
+      kind === "tableResize" ? current.getTableResizeTarget() : null;
+    const codeLanguage =
+      kind === "codeLanguage"
+        ? current.getCodeFenceInfoTarget(subject.codeFence)
+        : null;
+    if (kind === "codeLanguage" && codeLanguage === null) {
+      setNotice("请先将光标放入围栏代码块，再设置代码语言。");
+      return;
+    }
+    if (kind === "tableResize" && tableResize === null) {
+      setNotice("请先将光标放入当前表格单元格，再调整行列尺寸。");
+      return;
+    }
+    if (kind === "footnote" && !footnote) {
+      setNotice(
+        "请在已启用脚注的正文或表格单元格中插入，或将光标置于已有脚注引用、定义中。",
+      );
+      return;
+    }
+    if (initiallyReuseFootnote && !footnote?.reusableDefinitions.length) {
+      setNotice("当前文档还没有可引用的脚注。请先插入一条脚注。");
+      return;
+    }
+    if (kind === "alert" && !alert) {
+      setNotice(
+        "请在启用提示块的文档中选中正文，或将光标放到普通段落或单个提示块内。",
+      );
+      return;
+    }
+    if (kind === "link" && link === null) {
+      setNotice(
+        "请在正文或表格单元格中选择一段链接文字，或将光标置于已有链接中。",
+      );
+      return;
+    }
+    const clipboardLinkAddress =
+      link && !link.existing && !link.source
+        ? readLinkAddressFromClipboard(
+            navigator,
+            documentAdapter !== undefined,
+            (address) => isWorkspaceLinkAddress(activeDocumentId, address),
+          )
+        : undefined;
+    setWritingInsertion({
+      documentId: activeDocumentId,
+      editor: current,
+      text: current.getText(),
+      selection: current.getSelection(),
+      link,
+      clipboardLinkAddress,
+      footnote,
+      initiallyReuseFootnote,
+      alert,
+      diagramEdit,
+      formulaEdit,
+      tableResize,
+      codeLanguage,
+      information:
+        kind === "documentInfo" ? current.getDocumentInformationTarget() : null,
+      kind,
+    });
+  }
+  tableResizeRequestRef.current = (documentId, owner) => {
+    if (
+      workspaceRef.current.activeId === documentId &&
+      owner === editor.current
+    )
+      requestWritingInsertion("tableResize");
+  };
+  codeLanguageRequestRef.current = (documentId, owner, range) => {
+    if (
+      workspaceRef.current.activeId === documentId &&
+      owner === editor.current
+    )
+      requestWritingInsertion("codeLanguage", { codeFence: range });
+  };
+  editLinkRequestRef.current = (documentId, owner, target) => {
+    if (
+      workspaceRef.current.activeId === documentId &&
+      owner === editor.current &&
+      !busyRef.current &&
+      !document.querySelector("dialog[open]")
+    )
+      requestWritingInsertion("link", { link: target });
+  };
+
+  function applyTableEdit(command: TableEditCommand, label: string) {
+    if (editUnavailable || workspaceRef.current.activeId !== activeDocumentId)
+      return;
+    const applied = editor.current?.editTable(command) ?? false;
+    setNotice(
+      applied ? `已${label}` : "请先将光标置于可执行该操作的表格单元格",
+    );
+  }
+
+  function applyWritingFormat(command: WritingFormatCommand) {
+    if (command === "footnoteNavigate") {
+      if (!recoveryReady || busy) return;
+      if (!editor.current?.navigateFootnote())
+        setNotice(
+          "请将光标置于已有脚注引用或定义中；跳转需要配对的引用与定义。",
+        );
+      return;
+    }
+    if (
+      command === "link" ||
+      command === "table" ||
+      command === "diagram" ||
+      command === "alert" ||
+      command === "footnote" ||
+      command === "documentInfo" ||
+      command === "textSnippets" ||
+      command === "writingSymbols"
+    )
+      requestWritingInsertion(command);
+    else if (command === "image") {
+      const target = editor.current?.getImageTarget();
+      if (target) setImageOperations({ documentId: activeDocumentId, target });
+      else if (documentAdapter) void importFolderImage();
+      else editor.current?.format(command);
+    } else editor.current?.format(command);
+  }
+
+  function updateTextSnippets(
+    previous: TextSnippet | null,
+    draft: Pick<TextSnippet, "name" | "text"> | null,
+  ): TextSnippet | null | string {
+    try {
+      const storage = window.localStorage;
+      const latest = parseTextSnippets(storage.getItem(textSnippetsStorageKey));
+      const result = changeTextSnippets(latest, previous, draft);
+      if (typeof result === "string") {
+        setTextSnippets(latest);
+        return result;
+      }
+      storage.setItem(textSnippetsStorageKey, JSON.stringify(result.items));
+      setTextSnippets(result.items);
+      return result.saved;
+    } catch {
+      return "无法写入片段库，请检查应用存储空间。";
+    }
+  }
+
+  function insertWritingText(
+    text: string,
+    subject: "片段" | "符号",
+    destination?: NonNullable<typeof writingInsertion>,
+  ): string | null {
+    const current = editor.current;
+    if (
+      !current ||
+      editUnavailable ||
+      (standby && subject === "片段") ||
+      workspaceRef.current.activeId !== activeDocumentId
+    )
+      return "请先打开可编辑的文档。";
+    if (current.isComposing()) return `请先完成当前输入，再插入${subject}。`;
+    if (destination) {
+      if (
+        destination.editor !== current ||
+        destination.text !== current.getText()
+      )
+        return "文档已变化，请关闭后重新选择插入位置。";
+      const selection = current.getSelection();
+      if (
+        selection.anchor !== destination.selection.anchor ||
+        selection.head !== destination.selection.head
+      )
+        current.restoreSelection(destination.selection);
+    }
+    contextSelectionIntent.current++;
+    if (pendingLayoutAnchor.current?.editor === current)
+      pendingLayoutAnchor.current = null;
+    readyPositionReveal.current = null;
+    pendingReveal.current = null;
+    headingNavigationRequest.current++;
+    return current.insertMarkdownText(text)
+      ? null
+      : `无法在当前位置插入${subject}。`;
+  }
+
+  function autoIndentCodeBlock(code?: SourceSelectionMenuRequest["code"]) {
+    const owner = editor.current;
+    if (
+      !owner ||
+      busyRef.current ||
+      !recoveryReady ||
+      session.readOnly ||
+      owner.isComposing()
+    )
+      return;
+    const result = owner.autoIndentCodeBlock(code);
+    const messages = {
+      applied: "已整理代码缩进。",
+      unchanged: "代码缩进已符合当前规则。",
+      unsupported: "请将光标放在支持自动缩进的围栏代码块内。",
+      unavailable: "无法安全整理此代码块的缩进，原文已保留。",
+      selection: "请将要整理的选区限制在同一个代码块内。",
+    };
+    setNotice(messages[result]);
+  }
+
+  async function copyWritingContent(
+    format: ClipboardCopyFormat | "code",
+    code?: SourceSelectionMenuRequest["code"],
+  ) {
+    const current = editor.current;
+    const documentId = activeDocumentId;
+    if (
+      !current ||
+      busy ||
+      !recoveryReady ||
+      workspaceRef.current.activeId !== documentId
+    )
+      return;
+    const requestId = ++copyRequestId.current;
+    current.focus();
+    const payload =
+      format === "code"
+        ? current.getCodeBlockCopy(code)
+        : current.getClipboardText(format);
+    if (payload.status !== "ready") {
+      const messages = {
+        empty: "当前没有可复制的内容。",
+        tooLarge: "内容过大，请缩小复制范围后重试。",
+        unavailable: "内容尚未完整解析，请稍后重试复制。",
+        composing: "请先完成当前输入，再复制。",
+      };
+      setNotice(messages[payload.status]);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(payload.text);
+      if (
+        copyRequestId.current === requestId &&
+        editor.current === current &&
+        workspaceRef.current.activeId === documentId
+      )
+        setNotice(
+          format === "code"
+            ? "已复制代码块内容。"
+            : format === "plain"
+              ? "已复制为纯文本"
+              : `已复制为 ${format === "markdown" ? "Markdown" : "HTML 代码"}`,
+        );
+    } catch {
+      if (
+        copyRequestId.current === requestId &&
+        editor.current === current &&
+        workspaceRef.current.activeId === documentId
+      )
+        setNotice("复制失败，请允许访问剪贴板后重试；原文与选区已保留。");
+    }
+  }
+
+  async function pasteWritingPlainText() {
+    const target = editors.current.get(activeDocumentId);
+    if (
+      !target ||
+      target.editor !== editor.current ||
+      editUnavailable ||
+      standby ||
+      target.editor.isComposing()
+    )
+      return;
+    const intent = ++contextSelectionIntent.current;
+    const stillWanted = () =>
+      intent === contextSelectionIntent.current &&
+      !busyRef.current &&
+      !target.host.hidden &&
+      target.editor === editor.current &&
+      workspaceRef.current.activeId === activeDocumentId;
+    if (!stillWanted()) return;
+    if (pendingLayoutAnchor.current?.editor === target.editor)
+      pendingLayoutAnchor.current = null;
+    readyPositionReveal.current = null;
+    pendingReveal.current = null;
+    headingNavigationRequest.current++;
+    target.editor.setMode(
+      viewLayoutRef.current === "split" ? "source" : editorModeRef.current,
+    );
+    const result = await target.editor.pastePlainText(
+      () => navigator.clipboard.readText(),
+      stillWanted,
+    );
+    if (!stillWanted() || result === "cancelled") return;
+    const messages = {
+      applied: null,
+      empty: "剪贴板没有纯文本。",
+      failed: "无法读取剪贴板。可在编辑区按 Ctrl/⌘+Shift+V 粘贴为纯文本。",
+      unavailable: "请先将光标放入要粘贴的位置。",
+    };
+    setNotice(messages[result]);
+  }
+
+  const copyPlainText = useCallback(
+    async (
+      owner: SourceEditor,
+      documentId: string,
+      text: string,
+      success: string,
+    ) => {
+      const request = ++copyRequestId.current;
+      let message = success;
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        message = "无法访问剪贴板，请允许后重试。";
+      }
+      if (
+        copyRequestId.current === request &&
+        editor.current === owner &&
+        workspaceRef.current.activeId === documentId
+      )
+        setNotice(message);
+    },
+    [],
+  );
+
+  async function copyWritingFormula(
+    format: FormulaCopyFormat,
+    pointed?: FormulaSource,
+    stillWanted?: () => boolean,
+  ) {
+    const owner = editor.current;
+    const documentId = activeDocumentId;
+    if (
+      !owner ||
+      !recoveryReady ||
+      standby ||
+      busyRef.current ||
+      owner.isComposing() ||
+      workspaceRef.current.activeId !== documentId
+    )
+      return;
+    const snapshot = pointed ? null : owner.getFormulaCopyTarget();
+    const target = pointed ?? snapshot;
+    if (!target?.source.trim()) {
+      setNotice("当前没有可复制的公式内容。");
+      return;
+    }
+    const requestId = ++copyRequestId.current;
+    const isCurrent = () =>
+      copyRequestId.current === requestId &&
+      editor.current === owner &&
+      workspaceRef.current.activeId === documentId &&
+      !busyRef.current &&
+      !owner.isComposing() &&
+      (pointed ? (stillWanted?.() ?? true) : snapshot?.isCurrent() === true);
+    let text = target.source;
+    if (format === "mathml") {
+      try {
+        const { renderKatexMathMl } = await import("@mdeditor/renderers/katex");
+        if (!isCurrent()) return;
+        text = serializeSafeMathMl(renderKatexMathMl(text, target.displayMode));
+      } catch {
+        if (isCurrent())
+          setNotice("公式无法转换为 MathML，请检查 LaTeX 源码。");
+        return;
+      }
+    }
+    if (!isCurrent()) return;
+    await copyPlainText(
+      owner,
+      documentId,
+      text,
+      format === "latex" ? "已复制 LaTeX 源码。" : "已复制 MathML。",
+    );
+  }
+
+  async function runDiagramImageAction(
+    action: DiagramImageAction,
+    pointed?: string,
+    stillWanted?: () => boolean,
+  ) {
+    const owner = editor.current;
+    const documentId = activeDocumentId;
+    if (
+      !owner ||
+      !recoveryReady ||
+      standby ||
+      busyRef.current ||
+      owner.isComposing() ||
+      workspaceRef.current.activeId !== documentId
+    )
+      return;
+    const snapshot =
+      pointed === undefined ? owner.getDiagramImageTarget() : null;
+    const source = pointed ?? snapshot?.source;
+    if (!source?.trim()) {
+      setNotice("当前没有可导出的 Mermaid 图表内容。");
+      return;
+    }
+    const copying = action === "copyDiagramImage";
+    const request = copying ? copyRequestId : diagramSaveRequestId;
+    const requestId = ++request.current;
+    const ownsRequest = () =>
+      request.current === requestId &&
+      editor.current === owner &&
+      workspaceRef.current.activeId === documentId;
+    const isCurrent = () =>
+      ownsRequest() &&
+      !busyRef.current &&
+      !owner.isComposing() &&
+      (stillWanted ?? snapshot?.isCurrent)?.() === true;
+    let image: Blob;
+    try {
+      image = await renderMermaidToPng(source, settings.imageExportScale);
+    } catch (error) {
+      if (isCurrent())
+        setNotice(`无法生成图表图片：${getErrorMessage(error).slice(0, 200)}`);
+      return;
+    }
+    if (!isCurrent()) return;
+    if (copying) {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({ "image/png": image }),
+        ]);
+        if (ownsRequest()) setNotice("已复制图表图片。");
+      } catch {
+        if (ownsRequest())
+          setNotice("无法将图表图片写入剪贴板，请允许后重试。");
+      }
+      return;
+    }
+
+    const bytes = new Uint8Array(await image.arrayBuffer());
+    if (!isCurrent()) return;
+    const name = createImageExportName(getDocumentName(session.path));
+    const suggestedName = `${name.slice(0, -4)}-图表.png`;
+    if (!documentAdapter) {
+      downloadPng(bytes, suggestedName);
+      setNotice("图表 PNG 已下载。");
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const path = await documentAdapter.exportImage({ bytes, suggestedName });
+      if (path !== null && ownsRequest()) setNotice(`图表 PNG 已保存：${path}`);
+    } catch (error) {
+      if (ownsRequest())
+        setNotice(`图表 PNG 保存失败：${getErrorMessage(error)}`);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function runWritingLinkAction(
+    action: WritingLinkCommand,
+    destination?: string,
+  ) {
+    const owner = editor.current;
+    const documentId = activeDocumentId;
+    if (
+      !owner ||
+      !recoveryReady ||
+      busyRef.current ||
+      owner.isComposing() ||
+      workspaceRef.current.activeId !== documentId
+    )
+      return;
+    if (action === "removeLink") {
+      if (!editUnavailable)
+        removeWritingLink(owner, owner.getRemovableLinkTarget());
+      return;
+    }
+    const target = destination ?? owner.getLinkDestination();
+    if (target === null) {
+      setNotice("请先将光标放在链接内。");
+      return;
+    }
+    if (action === "openLink") {
+      await activateMarkdownLink(documentId, target);
+      return;
+    }
+    await copyPlainText(owner, documentId, target, "已复制链接地址。");
+  }
+
+  function removeWritingLink(
+    owner: SourceEditor,
+    target: MarkdownLinkTarget | null,
+  ) {
+    if (!target || !owner.editLink(target, target.label, target.source, true)) {
+      setNotice(removeLinkUnavailableReason);
+      return;
+    }
+    setNotice("已移除链接。");
+  }
+
+  function editCurrentWritingLink() {
+    const owner = editor.current;
+    if (
+      !owner ||
+      busyRef.current ||
+      !recoveryReady ||
+      session.readOnly ||
+      owner.isComposing() ||
+      workspaceRef.current.activeId !== activeDocumentId
+    )
+      return;
+    const target = owner.getRemovableLinkTarget();
+    if (target) requestWritingInsertion("link", { link: target });
+    else {
+      owner.focus();
+      setNotice("请将光标放在要编辑的链接内，或选中该链接的文字。");
+    }
+  }
+
+  function openCurrentImageProperties() {
+    const owner = editor.current;
+    if (
+      !owner ||
+      busyRef.current ||
+      !recoveryReady ||
+      owner.isComposing() ||
+      workspaceRef.current.activeId !== activeDocumentId
+    )
+      return;
+    const target = owner.getImageTarget(true);
+    if (target) setImageOperations({ documentId: activeDocumentId, target });
+    else {
+      owner.focus();
+      setNotice("请先将光标放在图片引用中，或右键点击图片预览。");
+    }
+  }
+
+  function runToolbarLinkAction(
+    command: WritingLinkCommand,
+    control: HTMLButtonElement,
+  ) {
+    const owner = editor.current;
+    const documentId = activeDocumentId;
+    if (!owner) return;
+    owner.focus();
+    void runWritingLinkAction(command);
+    // Some WebViews finish focusing a clicked button after its click handler.
+    window.requestAnimationFrame(() => {
+      if (
+        editor.current === owner &&
+        workspaceRef.current.activeId === documentId &&
+        !busyRef.current &&
+        !owner.isComposing() &&
+        (document.activeElement === control ||
+          (document.activeElement === document.body &&
+            !control.getClientRects().length))
+      )
+        owner.focus();
+    });
+  }
+
+  async function handleSelectionMenuAction(action: EditorSelectionAction) {
+    const menu = selectionMenuRef.current;
+    closeSelectionMenu(false);
+    if (
+      !menu ||
+      !menu.isCurrent() ||
+      menu.owner !== editor.current ||
+      menu.documentId !== workspaceRef.current.activeId ||
+      menu.owner.isComposing() ||
+      busyRef.current ||
+      !recoveryReady
+    )
+      return;
+    const readOnly = session.readOnly;
+    if (action === "editLink") {
+      if (!readOnly && menu.editableLink)
+        requestWritingInsertion("link", { link: menu.editableLink });
+      return;
+    }
+    if (action === "removeLink") {
+      if (!readOnly && menu.editableLink)
+        removeWritingLink(menu.owner, menu.editableLink);
+      return;
+    }
+    if (action === "openLink") {
+      const destination = menu.linkDestination;
+      if (destination === undefined) return;
+      const intent = ++contextSelectionIntent.current;
+      const epoch = selectionMenuEpoch.current;
+      // Let the menu unmount before the editor takes focus for navigation.
+      window.requestAnimationFrame(() => {
+        if (
+          intent !== contextSelectionIntent.current ||
+          epoch !== selectionMenuEpoch.current ||
+          !menu.isCurrent() ||
+          editor.current !== menu.owner ||
+          workspaceRef.current.activeId !== menu.documentId ||
+          busyRef.current
+        )
+          return;
+        menu.owner.focus();
+        void runWritingLinkAction(action, destination);
+      });
+      return;
+    }
+    menu.owner.focus();
+    if (action === "copyDiagramImage" || action === "saveDiagramPng") {
+      if (menu.diagramSource !== undefined)
+        await runDiagramImageAction(action, menu.diagramSource, menu.isCurrent);
+      return;
+    }
+    if (action === "copyFormulaLatex" || action === "copyFormulaMathMl") {
+      if (menu.formula)
+        await copyWritingFormula(
+          action === "copyFormulaLatex" ? "latex" : "mathml",
+          menu.formula,
+          menu.isCurrent,
+        );
+      return;
+    }
+    if (
+      action === "copyCodeBlock" ||
+      action === "selectCodeBody" ||
+      action === "setCodeLanguage" ||
+      action === "indentCodeBlock"
+    ) {
+      if (menu.code) {
+        if (action === "copyCodeBlock")
+          await copyWritingContent("code", menu.code);
+        else if (action === "selectCodeBody")
+          menu.owner.selectCodeBody(menu.code);
+        else if (action === "indentCodeBlock") autoIndentCodeBlock(menu.code);
+        else if (!readOnly && menu.code.fenced)
+          requestWritingInsertion("codeLanguage", { codeFence: menu.code });
+      }
+      return;
+    }
+    if (action === "copyLink") {
+      if (menu.linkDestination !== undefined)
+        await runWritingLinkAction(action, menu.linkDestination);
+      return;
+    }
+    if (action === "markdown" || action === "html" || action === "plain") {
+      await copyWritingContent(action);
+      return;
+    }
+    if (action === "clearTableSelection") {
+      if (!readOnly && menu.table?.clearSelection?.()) setNotice(null);
+      return;
+    }
+    if (action === "selectTableRow" || action === "selectTableColumn") {
+      menu.table?.selectAxis?.(action === "selectTableRow" ? "row" : "column");
+      return;
+    }
+    if (action === "pastePlain" && !menu.table?.clearSelection) {
+      if (!readOnly) await pasteWritingPlainText();
+      return;
+    }
+    if (action === "duplicateBlock") {
+      if (!readOnly) runEditorRangeCommand("duplicateBlock");
+      return;
+    }
+    if (
+      action !== "copy" &&
+      action !== "cut" &&
+      action !== "paste" &&
+      action !== "pastePlain"
+    ) {
+      if (!readOnly) applyWritingFormat(action);
+      return;
+    }
+    await runWritingClipboardAction(action, menu);
+  }
+
+  async function runWritingClipboardAction(
+    action: WritingClipboardAction | "pastePlain",
+    menu?: SelectionMenu,
+  ) {
+    const owner = editor.current;
+    const documentId = activeDocumentId;
+    if (
+      !owner ||
+      !recoveryReady ||
+      busyRef.current ||
+      standbyDocumentIdRef.current === documentId ||
+      workspaceRef.current.activeId !== documentId ||
+      owner.isComposing() ||
+      (session.readOnly && action !== "copy")
+    )
+      return;
+    const intent = ++contextSelectionIntent.current;
+    const epoch = selectionMenuEpoch.current;
+    const ownsAction = () =>
+      intent === contextSelectionIntent.current &&
+      (!menu || epoch === selectionMenuEpoch.current) &&
+      owner === editor.current &&
+      documentId === workspaceRef.current.activeId &&
+      !busyRef.current;
+    const stillWanted = () => ownsAction() && (!menu || menu.isCurrent());
+    const pasting = action === "paste" || action === "pastePlain";
+    if (pasting) setNotice(null);
+    const result =
+      action === "paste"
+        ? await owner.pasteClipboard(
+            () => readWritingClipboard(navigator.clipboard),
+            stillWanted,
+          )
+        : action === "pastePlain"
+          ? await owner.pastePlainText(
+              () => navigator.clipboard.readText(),
+              stillWanted,
+            )
+          : await owner.copyContextSelection(
+              (data) => writeWritingClipboard(navigator.clipboard, data),
+              action === "cut",
+              stillWanted,
+              !menu,
+            );
+    if (!ownsAction() || result === "cancelled") return;
+    if (result === "applied") {
+      if (!pasting) setNotice(action === "cut" ? "已剪切。" : "已复制。");
+    } else if (result === "empty")
+      setNotice(
+        pasting ? "剪贴板没有可粘贴的内容。" : "当前没有可复制的内容。",
+      );
+    else
+      setNotice(
+        pasting ? "无法粘贴当前剪贴板内容。" : "无法访问剪贴板，选区已保留。",
+      );
+  }
+
+  function handleTableContextMenuAction(action: TableEditCommand) {
+    const menu = selectionMenuRef.current;
+    closeSelectionMenu(false);
+    if (
+      !menu?.table?.availability[action] ||
+      !menu.isCurrent() ||
+      menu.owner !== editor.current ||
+      menu.documentId !== workspaceRef.current.activeId ||
+      menu.owner.isComposing() ||
+      busyRef.current ||
+      !recoveryReady ||
+      session.readOnly
+    )
+      return;
+    if (!menu.table.run(action)) menu.owner.focus();
+  }
+
+  function closeWritingInsertion() {
+    const insertion = writingInsertion;
+    setWritingInsertion(null);
+    if (
+      insertion &&
+      insertion.editor === editor.current &&
+      insertion.text === insertion.editor.getText()
+    ) {
+      if (insertion.kind === "tableResize" && insertion.tableResize)
+        insertion.editor.restoreTableResizeSelection(insertion.tableResize);
+      else if (insertion.kind === "codeLanguage" && insertion.codeLanguage)
+        insertion.editor.restoreCodeFenceInfoSelection(insertion.codeLanguage);
+      else insertion.editor.restoreSelection(insertion.selection);
+      window.requestAnimationFrame(() => {
+        if (insertion.editor === editor.current) insertion.editor.focus();
+      });
+    }
+  }
+
+  function finishWritingInsertion(owner: SourceEditor) {
+    setWritingInsertion(null);
+    window.requestAnimationFrame(() => {
+      if (editor.current === owner) owner.focus();
+    });
+  }
+
+  const selectEditorContext = useCallback(
+    (
+      kind:
+        | "line"
+        | "scope"
+        | "section"
+        | "code"
+        | Parameters<SourceEditor["selectDocument"]>[0],
+      outlineFrom?: number,
+    ) => {
+      const target = editors.current.get(activeDocumentId);
+      if (
+        !target ||
+        target.editor !== editor.current ||
+        target.host.hidden ||
+        busyRef.current ||
+        !recoveryReady ||
+        target.editor.isComposing()
+      )
+        return;
+      if (pendingLayoutAnchor.current?.editor === target.editor)
+        pendingLayoutAnchor.current = null;
+      readyPositionReveal.current = null;
+      pendingReveal.current = null;
+      headingNavigationRequest.current++;
+      target.editor.setMode(
+        viewLayoutRef.current === "split" ? "source" : editorModeRef.current,
+      );
+      const intent = ++contextSelectionIntent.current;
+      const stillWanted = () =>
+        intent === contextSelectionIntent.current &&
+        target.editor === editor.current;
+      if (kind === "section") {
+        setNotice(null);
+        void target.editor
+          .selectSection(outlineFrom, stillWanted)
+          .then((result) => {
+            if (result === "missing" && stillWanted())
+              setNotice("请将光标放在正文标题或其章节内。");
+          });
+      } else if (kind === "line" || kind === "scope") {
+        target.editor.selectContext(kind, stillWanted);
+      } else if (kind === "code") {
+        if (!target.editor.selectCodeBody()) {
+          target.editor.focus();
+          setNotice("当前位置没有可选的代码正文。");
+        }
+      } else target.editor.selectDocument(kind);
+    },
+    [activeDocumentId, recoveryReady],
+  );
+
+  const revealEditorSelection = useCallback(() => {
+    const target = editors.current.get(activeDocumentId);
+    if (
+      !target ||
+      target.editor !== editor.current ||
+      target.host.hidden ||
+      busyRef.current ||
+      !recoveryReady
+    )
+      return;
+    if (pendingLayoutAnchor.current?.editor === target.editor)
+      pendingLayoutAnchor.current = null;
+    readyPositionReveal.current = null;
+    pendingReveal.current = null;
+    headingNavigationRequest.current++;
+    target.editor.setMode(
+      viewLayoutRef.current === "split" ? "source" : editorModeRef.current,
+    );
+    target.editor.revealSelection();
+  }, [activeDocumentId, recoveryReady]);
+
+  const runEditorRangeCommand = useCallback(
+    (
+      command:
+        | "deleteWord"
+        | "deleteBlock"
+        | "deleteStyleScope"
+        | "deleteSentenceOrLine"
+        | "duplicateBlock"
+        | "duplicateListItems"
+        | "moveBlockUp"
+        | "moveBlockDown"
+        | "moveListItemUp"
+        | "moveListItemDown"
+        | "moveSectionUp"
+        | "moveSectionDown",
+      outlineFrom?: number,
+    ) => {
+      const target = editors.current.get(activeDocumentId);
+      if (
+        !target ||
+        target.editor !== editor.current ||
+        target.host.hidden ||
+        busyRef.current ||
+        !recoveryReady ||
+        target.editor.isComposing()
+      )
+        return;
+      if (pendingLayoutAnchor.current?.editor === target.editor)
+        pendingLayoutAnchor.current = null;
+      readyPositionReveal.current = null;
+      pendingReveal.current = null;
+      headingNavigationRequest.current++;
+      target.editor.setMode(
+        viewLayoutRef.current === "split" ? "source" : editorModeRef.current,
+      );
+      const intent = ++contextSelectionIntent.current;
+      const modeIntent = editorModeRef.current,
+        layoutIntent = viewLayoutRef.current;
+      const isCurrent = () =>
+        intent === contextSelectionIntent.current &&
+        modeIntent === editorModeRef.current &&
+        layoutIntent === viewLayoutRef.current &&
+        target.editor === editor.current;
+      if (
+        command === "moveBlockUp" ||
+        command === "moveBlockDown" ||
+        command === "moveListItemUp" ||
+        command === "moveListItemDown"
+      ) {
+        const up = command === "moveBlockUp" || command === "moveListItemUp";
+        const listOnly =
+          command === "moveListItemUp" || command === "moveListItemDown";
+        setNotice(null);
+        target.editor.moveBlock(
+          up ? -1 : 1,
+          isCurrent,
+          () => {
+            if (listOnly) setNotice("当前位置没有可安全换位的同级列表项。");
+            else
+              setNotice(
+                up
+                  ? "当前位置没有可安全上移的相邻块。"
+                  : "当前位置没有可安全下移的相邻块。",
+              );
+          },
+          listOnly,
+        );
+      } else if (command === "moveSectionUp" || command === "moveSectionDown") {
+        const direction = command === "moveSectionUp" ? -1 : 1;
+        setNotice(null);
+        const unavailable = () =>
+          setNotice(
+            outlineFrom === undefined
+              ? "请将光标或选区放在有同级相邻章节的正文中。"
+              : "此章节与相邻章节换位会改变 Markdown 结构。",
+          );
+        const started = target.editor.moveSection(
+          direction,
+          isCurrent,
+          unavailable,
+          outlineFrom,
+        );
+        if (!started && outlineFrom !== undefined) unavailable();
+      } else if (
+        command === "duplicateBlock" ||
+        command === "duplicateListItems"
+      ) {
+        const listOnly = command === "duplicateListItems";
+        setNotice(null);
+        target.editor.duplicateBlock(
+          isCurrent,
+          () => {
+            setNotice(
+              listOnly
+                ? "请将光标或选区放在可复制的同级列表项中。"
+                : "请将光标放入可复制的 Markdown 块或表格数据行。",
+            );
+          },
+          listOnly,
+        );
+      } else if (command === "deleteStyleScope") {
+        setNotice(null);
+        target.editor.deleteStyleScope(isCurrent, () => {
+          setNotice("请将光标放入行内样式，或选择同一个样式内的文字。");
+        });
+      } else if (command === "deleteSentenceOrLine") {
+        setNotice(null);
+        target.editor.deleteSentenceOrLine(isCurrent, () => {
+          setNotice("请将光标放在正文、代码或公式的内容行，或表格数据行。");
+        });
+      } else target.editor[command](isCurrent);
+    },
+    [activeDocumentId, recoveryReady],
+  );
+
+  const deleteEditorWord = useCallback(
+    () => runEditorRangeCommand("deleteWord"),
+    [runEditorRangeCommand],
+  );
+  const deleteEditorBlock = useCallback(
+    () => runEditorRangeCommand("deleteBlock"),
+    [runEditorRangeCommand],
+  );
+  const deleteEditorStyleScope = useCallback(
+    () => runEditorRangeCommand("deleteStyleScope"),
+    [runEditorRangeCommand],
+  );
+  const deleteEditorSentenceOrLine = useCallback(
+    () => runEditorRangeCommand("deleteSentenceOrLine"),
+    [runEditorRangeCommand],
+  );
+
+  const runDocumentSearch = useCallback(
+    (
+      action:
+        DocumentFindDirection | "selectMatches" | "replace" | "replaceAll",
+    ) => {
+      if (
+        action === "selectMatches" &&
+        currentSearchStatus?.kind === "matches" &&
+        currentSearchStatus.total > 1000
+      ) {
+        setNotice("匹配项超过 1,000 处，请缩小查找范围。");
+        return;
+      }
+      const applied = editor.current?.runSearch(
+        searchQuery,
+        replacement,
+        searchOptions,
+        action,
+      );
+      if (!applied) {
+        setNotice(
+          searchQuery.trim() === ""
+            ? "请先输入查找内容。"
+            : searchOptions.regularExpression
+              ? "没有匹配项，或正则表达式无效。"
+              : "没有匹配项。",
+        );
+      } else {
+        if (action === "selectMatches") closeDocumentSearch();
+        setNotice(null);
+      }
+    },
+    [
+      closeDocumentSearch,
+      currentSearchStatus,
+      replacement,
+      searchOptions,
+      searchQuery,
+    ],
+  );
+
+  const continueDocumentSearch = useCallback(
+    (direction: DocumentFindDirection) => {
+      if (!recoveryReady || busyRef.current || editor.current?.isComposing())
+        return;
+      if (searchQuery === "") openDocumentSearch();
+      else runDocumentSearch(direction);
+    },
+    [openDocumentSearch, recoveryReady, runDocumentSearch, searchQuery],
+  );
+
+  const navigateAdjacentHeading = useCallback(
+    async (direction: -1 | 1) => {
+      const target = editor.current;
+      if (
+        !target ||
+        busyRef.current ||
+        !recoveryReady ||
+        target.isComposing() ||
+        standbyDocumentIdRef.current === activeDocumentId
+      )
+        return;
+      if (pendingLayoutAnchor.current?.editor === target)
+        pendingLayoutAnchor.current = null;
+      readyPositionReveal.current = null;
+      pendingReveal.current = null;
+      const request = ++headingNavigationRequest.current;
+      const stillWanted = () =>
+        request === headingNavigationRequest.current &&
+        editor.current === target &&
+        workspaceRef.current.activeId === activeDocumentId;
+      target.focus();
+      try {
+        const result = await target.revealAdjacentHeading(
+          direction,
+          stillWanted,
+        );
+        if (!stillWanted()) return;
+        if (result === "missing")
+          setNotice(direction === -1 ? "上方没有标题。" : "下方没有标题。");
+        else if (result === "revealed")
+          setNotice((previous) =>
+            previous === "上方没有标题。" || previous === "下方没有标题。"
+              ? null
+              : previous,
+          );
+      } catch (error) {
+        if (stillWanted()) setNotice(`定位标题失败：${getErrorMessage(error)}`);
+      }
+    },
+    [activeDocumentId, recoveryReady],
+  );
+
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
-      if (event.isComposing || event.repeat) return;
+      if (handleViewKey(event)) return;
+      if (!event.repeat) contextSelectionIntent.current++;
+      const appAction =
+        event.ctrlKey || event.metaKey
+          ? matchShortcut(event, settings.shortcuts)
+          : null;
+      const fallbackLineJump =
+        event.altKey &&
+        !event.shiftKey &&
+        (event.ctrlKey || event.metaKey) &&
+        (event.code === "KeyG" || getShortcutKey(event) === "g");
+      if (
+        ((appAction === "jumpToLine" || fallbackLineJump) &&
+          event.getModifierState("AltGraph")) ||
+        (appAction === null &&
+          fallbackLineJump &&
+          event.target instanceof HTMLElement &&
+          event.target.closest(".editor-document-host"))
+      ) {
+        // Keep AltGr input and reassigned chords out of CodeMirror's
+        // built-in Go to line binding without cancelling native input.
+        event.stopPropagation();
+        return;
+      }
+      let navigationDirection = matchDocumentNavigationShortcut(event);
+      if (
+        navigationDirection !== null &&
+        document.querySelector("dialog[open]")
+      )
+        navigationDirection = null;
+      const searchField =
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        ["f", "h"].includes(event.key.toLowerCase()) &&
+        event.target instanceof HTMLElement &&
+        event.target.closest(".editor-document-host, .document-search") &&
+        document.querySelector("dialog[open]") === null
+          ? event.key.toLowerCase() === "h"
+            ? "replace"
+            : "find"
+          : null;
+      const findShortcut = matchDocumentFindShortcut(event);
+      const findDirection =
+        findShortcut !== null &&
+        event.target instanceof HTMLElement &&
+        event.target.closest(
+          ".editor-document-host, .editor-toolbar, .document-search",
+        ) &&
+        document.querySelector("dialog[open]") === null
+          ? findShortcut
+          : null;
+      const writingShortcut = matchWritingShortcut(
+        event,
+        undefined,
+        reservedWritingShortcuts,
+      );
+      const writingCommand =
+        writingShortcut !== null &&
+        event.target instanceof HTMLElement &&
+        event.target.closest(".editor-document-host, .editor-toolbar") &&
+        document.querySelector("dialog[open]") === null
+          ? writingShortcut
+          : null;
+      const viewShortcut = matchWritingViewShortcut(event);
+      const viewCommand =
+        viewShortcut !== null &&
+        event.target instanceof HTMLElement &&
+        event.target.closest(".editor-document-host, .editor-toolbar") &&
+        document.querySelector("dialog[open]") === null
+          ? viewShortcut
+          : null;
+      const headingShortcut = matchHeadingNavigationShortcut(event);
+      const headingDirection =
+        headingShortcut !== null &&
+        event.target instanceof HTMLElement &&
+        event.target.closest(".editor-document-host, .editor-toolbar") &&
+        document.querySelector("dialog[open]") === null
+          ? headingShortcut
+          : null;
+      const fontShortcut = matchWritingFontShortcut(event);
+      const fontCommand =
+        appAction === null &&
+        fontShortcut !== null &&
+        event.target instanceof HTMLElement &&
+        event.target.closest(".editor-document-host, .editor-toolbar") &&
+        document.querySelector("dialog[open]") === null
+          ? fontShortcut
+          : null;
+      const selectionKey = event.key.toLowerCase();
+      const apple = /Mac|iPhone|iPad|iPod/u.test(navigator.platform);
+      const deleteWordCommand =
+        selectionKey === "d" &&
+        event.shiftKey &&
+        !event.altKey &&
+        !reservedWritingShortcuts.includes("Mod-Shift-d") &&
+        (apple
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey) &&
+        event.target instanceof HTMLElement &&
+        (event.target === document.body ||
+          event.target.closest(".editor-document-host, .editor-toolbar")) &&
+        document.querySelector("dialog[open]") === null;
+      const deleteSentenceLineCommand =
+        appAction === null &&
+        event.altKey &&
+        event.shiftKey &&
+        !event.getModifierState("AltGraph") &&
+        (apple
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey) &&
+        getShortcutKey(event) === "l" &&
+        event.target instanceof HTMLElement &&
+        Boolean(
+          event.target.closest(".editor-document-host, .editor-toolbar"),
+        ) &&
+        document.querySelector("dialog[open]") === null;
+      const moveBlockCommand =
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+        event.target instanceof HTMLElement &&
+        Boolean(
+          event.target.closest(".editor-document-host, .editor-toolbar"),
+        ) &&
+        document.querySelector("dialog[open]") === null
+          ? event.key === "ArrowUp"
+            ? "moveBlockUp"
+            : "moveBlockDown"
+          : null;
+      const selectCommand =
+        (selectionKey === "l" || selectionKey === "e") &&
+        !event.altKey &&
+        !event.shiftKey &&
+        (apple
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey) &&
+        event.target instanceof HTMLElement &&
+        (event.target === document.body ||
+          event.target.closest(".editor-document-host, .editor-toolbar")) &&
+        document.querySelector("dialog[open]") === null;
+      const revealCommand =
+        matchSelectionRevealShortcut(event) &&
+        event.target instanceof HTMLElement &&
+        (event.target === document.body ||
+          event.target.closest(".editor-document-host, .editor-toolbar")) &&
+        document.querySelector("dialog[open]") === null;
+      if (
+        isImeComposing(event) ||
+        ((selectCommand ||
+          deleteWordCommand ||
+          deleteSentenceLineCommand ||
+          moveBlockCommand !== null ||
+          appAction === "closeDocument" ||
+          appAction === "quickOpen" ||
+          appAction === "workspaceSearch" ||
+          appAction === "jumpToLine" ||
+          appAction === "toggleWorkspaceFiles" ||
+          fontCommand !== null ||
+          headingDirection !== null ||
+          findDirection !== null ||
+          navigationDirection !== null) &&
+          editor.current?.isComposing())
+      ) {
+        // Keep processed IME keys out of editor fallback keymaps without
+        // cancelling native composition or input.
+        if (
+          event.keyCode === 229 ||
+          searchField !== null ||
+          writingCommand !== null ||
+          viewCommand !== null ||
+          fontCommand !== null ||
+          headingDirection !== null ||
+          revealCommand ||
+          selectCommand ||
+          deleteWordCommand ||
+          deleteSentenceLineCommand ||
+          moveBlockCommand !== null ||
+          appAction === "closeDocument" ||
+          appAction === "quickOpen" ||
+          appAction === "workspaceSearch" ||
+          appAction === "jumpToLine" ||
+          appAction === "toggleWorkspaceFiles" ||
+          findDirection !== null ||
+          navigationDirection !== null
+        )
+          event.stopPropagation();
+        return;
+      }
+      if (navigationDirection !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat)
+          document
+            .querySelector<HTMLButtonElement>(
+              `[data-document-navigation="${navigationDirection === 1 ? "next" : "previous"}"]`,
+            )
+            ?.click();
+        return;
+      }
+      if (headingDirection !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) void navigateAdjacentHeading(headingDirection);
+        return;
+      }
+      if (deleteWordCommand) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) deleteEditorWord();
+        return;
+      }
+      if (deleteSentenceLineCommand) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) deleteEditorSentenceOrLine();
+        return;
+      }
+      if (moveBlockCommand !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) runEditorRangeCommand(moveBlockCommand);
+        return;
+      }
+      if (selectCommand) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat)
+          selectEditorContext(selectionKey === "l" ? "line" : "scope");
+        return;
+      }
+      if (revealCommand) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) revealEditorSelection();
+        return;
+      }
+      if (writingCommand !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat && recoveryReady) {
+          if (writingCommand === "hardBreak") {
+            if (!busyRef.current) editor.current?.format(writingCommand);
+          } else if (
+            writingCommand === "promoteHeading" ||
+            writingCommand === "demoteHeading"
+          ) {
+            // Editor transactions see a just-pasted heading before React has
+            // committed the toolbar's availability feedback.
+            if (!busyRef.current) {
+              document
+                .querySelectorAll<HTMLDetailsElement>(
+                  ".editor-toolbar details[open]",
+                )
+                .forEach((menu) => {
+                  menu.open = false;
+                });
+              editor.current?.format(writingCommand);
+            }
+          } else
+            document
+              .querySelector<HTMLButtonElement>(
+                `.editor-toolbar [data-format-command="${writingCommand}"]`,
+              )
+              ?.click();
+        }
+        return;
+      }
+      if (viewCommand !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat)
+          document
+            .querySelector<HTMLButtonElement>(
+              `.editor-toolbar [data-writing-view="${viewCommand}"]`,
+            )
+            ?.click();
+        return;
+      }
+      if (fontCommand !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (recoveryReady && !busyRef.current)
+          adjustWritingFontSize(fontCommand);
+        return;
+      }
+      if (findDirection !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) continueDocumentSearch(findDirection);
+        return;
+      }
+      if (event.repeat) return;
+      if (searchField !== null && recoveryReady) {
+        event.preventDefault();
+        event.stopPropagation();
+        openDocumentSearch(
+          searchField,
+          event.target instanceof HTMLElement &&
+            event.target.closest(".editor-document-host") !== null,
+        );
+        return;
+      }
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "k" &&
+        document.querySelector("dialog[open]") === null &&
+        event.target instanceof HTMLElement &&
+        event.target.closest(".editor-document-host")
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        document
+          .querySelector<HTMLButtonElement>(
+            '.editor-toolbar [data-format-command="link"]',
+          )
+          ?.click();
+        return;
+      }
       if (
         event.key === "F2" &&
         !event.ctrlKey &&
@@ -3714,7 +6962,9 @@ export function AppShell({
         if (
           document.querySelector("dialog[open]") !== null ||
           (event.target instanceof HTMLElement &&
-            ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName))
+            (event.target.closest('#workspace-files [role="treeitem"]') !==
+              null ||
+              ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName)))
         )
           return;
         event.preventDefault();
@@ -3723,23 +6973,45 @@ export function AppShell({
           ?.click();
         return;
       }
-      const action = matchShortcut(event, settings.shortcuts);
+      const action = appAction;
       if (action === null) return;
+      if (
+        action === "copyMarkdown" &&
+        (!(event.target instanceof HTMLElement) ||
+          !event.target.closest(".editor-document-host, .editor-toolbar"))
+      )
+        return;
       event.preventDefault();
       if (action === "commandPalette") {
         if (document.querySelector("dialog[open]") === null)
           setCommandPaletteOpen(true);
         return;
       }
-      if (document.querySelector("dialog[open]") !== null) return;
+      const modal = document.querySelector<HTMLDialogElement>("dialog[open]");
+      if (modal !== null) {
+        if (action === "quickOpen" && modal.classList.contains("quick-open")) {
+          modal.close();
+          closeQuickOpen();
+        }
+        return;
+      }
+
+      if (action === "copyMarkdown") {
+        document
+          .querySelector<HTMLButtonElement>('[data-copy-format="markdown"]')
+          ?.click();
+        return;
+      }
 
       if (action === "toggleMode") {
         changeViewLayout("single");
-        setEditorMode((mode) => (mode === "source" ? "hybrid" : "source"));
+        changeEditorMode(
+          editorModeRef.current === "source" ? "hybrid" : "source",
+        );
         return;
       }
       if (action === "toggleOutline") {
-        setOutlineOpen((open) => !open);
+        toggleOutline();
         return;
       }
 
@@ -3747,18 +7019,257 @@ export function AppShell({
         .querySelector<HTMLButtonElement>(`[data-shortcut-action="${action}"]`)
         ?.click();
     };
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [settings.shortcuts, changeViewLayout]);
+    // Table-cell inputs handle their editing keys locally. App-level actions
+    // such as Save and New must still work while a cell owns keyboard focus.
+    window.addEventListener("keydown", handleShortcut, true);
+    return () => window.removeEventListener("keydown", handleShortcut, true);
+  }, [
+    settings.shortcuts,
+    reservedWritingShortcuts,
+    changeViewLayout,
+    changeEditorMode,
+    recoveryReady,
+    openDocumentSearch,
+    revealEditorSelection,
+    selectEditorContext,
+    deleteEditorWord,
+    deleteEditorSentenceOrLine,
+    runEditorRangeCommand,
+    closeQuickOpen,
+    toggleOutline,
+    continueDocumentSearch,
+    adjustWritingFontSize,
+    navigateAdjacentHeading,
+    handleViewKey,
+  ]);
 
   const standby = standbyDocumentId === activeDocumentId;
   const documentName = standby ? "未打开文件" : getDocumentName(session.path);
   const activeImageOperations =
     imageOperations?.documentId === activeDocumentId ? imageOperations : null;
   const editUnavailable = busy || !recoveryReady || session.readOnly;
+  const activeHistory =
+    historyState?.documentId === activeDocumentId ? historyState.history : null;
   const nativeUnavailable =
     busy || !recoveryReady || documentAdapter === undefined;
-  const commands: readonly AppCommand[] = [
+  const workspaceSearchDisabled =
+    busy ||
+    !recoveryReady ||
+    folderWorkspace === null ||
+    !workspaceSearchAvailable;
+  const workspaceFilesAction = workspaceFilesHidden
+    ? "显示工作区文件"
+    : "隐藏工作区文件";
+  const navigationLabels = getDocumentNavigationShortcutLabels();
+  const boundaryLabels = getDocumentBoundaryShortcutLabels();
+  const findShortcutLabels = getDocumentFindShortcutLabels();
+  const activeFormats =
+    formattingState?.documentId === activeDocumentId
+      ? formattingState.context.active
+      : undefined;
+  const editingListItem =
+    activeFormats?.orderedList === true ||
+    activeFormats?.bulletList === true ||
+    activeFormats?.taskList === true;
+  const canUseWritingLinks = !busy && recoveryReady && !standby;
+  const toolbarLinkActionsAvailable =
+    canUseWritingLinks &&
+    formattingState?.documentId === activeDocumentId &&
+    formattingState.hasLinkDestination;
+  const toolbarEditableLinkAvailable =
+    canUseWritingLinks &&
+    !editUnavailable &&
+    formattingState?.documentId === activeDocumentId &&
+    formattingState.hasRemovableLink;
+  const paletteLinkActionsAvailable =
+    commandPaletteOpen &&
+    canUseWritingLinks &&
+    editor.current?.getLinkDestination() != null;
+  const paletteEditableLinkAvailable =
+    commandPaletteOpen &&
+    canUseWritingLinks &&
+    !editUnavailable &&
+    editor.current?.getRemovableLinkTarget() != null;
+  const canRevealCurrentOutline = !busy && recoveryReady && !standby;
+  function revealCurrentOutline() {
+    const current = editor.current;
+    if (!canRevealCurrentOutline || !current) return;
+    showOutline();
+    setPendingOutlineReveal({ documentId: activeDocumentId, editor: current });
+  }
+
+  function runToolbarWritingView(
+    mode: WritingViewMode | WritingWhitespaceMode,
+  ) {
+    document
+      .querySelector<HTMLButtonElement>(
+        `.editor-toolbar [data-writing-view="${mode}"]`,
+      )
+      ?.click();
+  }
+
+  const commandDefinitions: readonly AppCommand[] = [
+    {
+      id: "undo",
+      label: "编辑：撤销",
+      keywords: "undo 撤回 返回上一步",
+      shortcut: "Ctrl/⌘ Z",
+      disabled: editUnavailable || !activeHistory?.canUndo,
+      run: () => {
+        editor.current?.undo();
+      },
+    },
+    {
+      id: "redo",
+      label: "编辑：重做",
+      keywords: "redo 恢复下一步",
+      shortcut: "Ctrl/⌘ Shift Z",
+      disabled: editUnavailable || !activeHistory?.canRedo,
+      run: () => {
+        editor.current?.redo();
+      },
+    },
+    ...createClipboardCommands(
+      (format) => {
+        void copyWritingContent(format);
+      },
+      busy || !recoveryReady || standby,
+      formatShortcut(settings.shortcuts.copyMarkdown),
+    ),
+    {
+      id: "auto-indent-code-block",
+      label: "编辑：自动缩进代码",
+      keywords: "auto indent code reindent block 整理代码缩进 围栏 代码对齐",
+      disabled:
+        editUnavailable ||
+        standby ||
+        formattingState?.documentId !== activeDocumentId ||
+        !formattingState.context.autoIndentCode,
+      disabledReason: session.readOnly
+        ? "当前文档只读"
+        : "先将光标放在支持自动缩进的围栏代码块内",
+      run: () => autoIndentCodeBlock(),
+    },
+    {
+      id: "copy-code-block",
+      label: "编辑：复制代码块内容",
+      keywords: "copy code block content 复制代码正文 围栏 缩进代码",
+      disabled:
+        busy ||
+        !recoveryReady ||
+        standby ||
+        formattingState?.documentId !== activeDocumentId ||
+        !formattingState.context.codeBlock,
+      disabledReason: "先将光标放入代码块",
+      run: () => {
+        void copyWritingContent("code");
+      },
+    },
+    {
+      id: "select-code-body",
+      label: "编辑：选择代码正文",
+      keywords: "select code block body 选择代码块 全选代码 围栏 缩进代码",
+      disabled:
+        busy ||
+        !recoveryReady ||
+        standby ||
+        formattingState?.documentId !== activeDocumentId ||
+        !formattingState.context.codeBlock,
+      disabledReason: "先将光标放入代码块",
+      run: () => selectEditorContext("code"),
+    },
+    ...writingClipboardActions.map(({ id, label, keywords, shortcut }) => ({
+      id,
+      label: `编辑：${label}`,
+      keywords,
+      shortcut,
+      disabled:
+        busy ||
+        !recoveryReady ||
+        standby ||
+        (id !== "copy" && session.readOnly),
+      run: () => {
+        void runWritingClipboardAction(id);
+      },
+    })),
+    ...linkToolbarActions.map(({ command, paletteId, label, keywords }) => ({
+      id: paletteId,
+      label: `链接：${label}`,
+      keywords,
+      disabled:
+        command === "removeLink"
+          ? !paletteEditableLinkAvailable
+          : !paletteLinkActionsAvailable,
+      disabledReason:
+        command === "removeLink"
+          ? removeLinkUnavailableReason
+          : linkUnavailableReason,
+      run: () => {
+        void runWritingLinkAction(command);
+      },
+    })),
+    ...formulaCopyActions.map((action): AppCommand => ({
+      id: action.id,
+      label: `公式：${action.label}`,
+      keywords: action.keywords,
+      disabled:
+        busy ||
+        !recoveryReady ||
+        standby ||
+        formattingState?.documentId !== activeDocumentId ||
+        !formattingState.context.formulaCopy,
+      disabledReason: "请将光标放到完整的公式中",
+      run: () => void copyWritingFormula(action.format),
+    })),
+    {
+      id: "edit-current-formula",
+      label: "公式：编辑 LaTeX 公式",
+      keywords: "edit latex math equation katex 修改公式 数学公式 公式预览",
+      disabled:
+        editUnavailable ||
+        formattingState?.documentId !== activeDocumentId ||
+        !formattingState.context.formula,
+      disabledReason: session.readOnly
+        ? "当前文档只读"
+        : "请将光标放到完整的 LaTeX 公式中",
+      run: () => requestWritingInsertion("formulaEdit"),
+    },
+    ...diagramImageActions.map((action): AppCommand => ({
+      id: action.id,
+      label: `图表：${action.label}`,
+      keywords: action.keywords,
+      disabled:
+        busy ||
+        !recoveryReady ||
+        standby ||
+        formattingState?.documentId !== activeDocumentId ||
+        !formattingState.context.diagramImage,
+      disabledReason: "请将光标放到已闭合的 Mermaid 图表中",
+      run: () => void runDiagramImageAction(action.id),
+    })),
+    {
+      id: "edit-current-diagram",
+      label: "图表：编辑 Mermaid 图表",
+      keywords: "edit mermaid diagram 编辑流程图 图表源码",
+      disabled:
+        editUnavailable ||
+        formattingState?.documentId !== activeDocumentId ||
+        !formattingState.context.diagram,
+      disabledReason: session.readOnly
+        ? "当前文档只读"
+        : "请将光标放到已闭合的 Mermaid 图表中",
+      run: () => requestWritingInsertion("diagramEdit"),
+    },
+    {
+      id: "edit-current-link",
+      label: "链接：编辑当前链接",
+      keywords: "编辑链接 修改链接地址 edit current hyperlink url",
+      disabled: !paletteEditableLinkAvailable,
+      disabledReason: session.readOnly
+        ? "当前文档只读"
+        : "请将光标放在要编辑的链接内，或选中该链接的文字",
+      run: editCurrentWritingLink,
+    },
     {
       id: "new",
       label: "文件：新建",
@@ -3775,6 +7286,48 @@ export function AppShell({
       disabled: nativeUnavailable,
       run: () => {
         void openDocument();
+      },
+    },
+    {
+      id: "quickOpen",
+      label: "文件：快速打开",
+      keywords: "quick open fuzzy 快速查找 切换文件",
+      shortcut: formatShortcut(settings.shortcuts.quickOpen),
+      disabled: busy || !recoveryReady,
+      run: showQuickOpen,
+    },
+    {
+      id: "workspaceSearch",
+      label: "文件：全局搜索",
+      keywords: "workspace search find in files 工作区 搜索正文 跨文件",
+      shortcut: formatShortcut(settings.shortcuts.workspaceSearch),
+      disabled: workspaceSearchDisabled,
+      run: showWorkspaceSearch,
+    },
+    {
+      id: "toggleWorkspaceFiles",
+      label: `文件：${workspaceFilesAction}`,
+      keywords: "workspace sidebar file tree 工作区 侧栏 文件树",
+      shortcut: formatShortcut(settings.shortcuts.toggleWorkspaceFiles),
+      disabled: folderWorkspace === null,
+      run: toggleWorkspaceFiles,
+    },
+    {
+      id: "revealInWorkspace",
+      label: "文件：在工作区定位当前文件",
+      keywords: "reveal locate current file tree sidebar 文件树 侧栏 当前文档",
+      disabled: busy || !recoveryReady || !activeWorkspaceEntry,
+      disabledReason: "请打开工作区中的文件",
+      run: () => locateWorkspaceEntry(activeWorkspaceEntry),
+    },
+    {
+      id: "reopenClosedFile",
+      label: "文件：重新打开关闭的文件",
+      keywords: "reopen closed file restore tab 重新打开 关闭文件",
+      shortcut: formatShortcut(settings.shortcuts.reopenClosedFile),
+      disabled: nativeUnavailable || closedFilePaths.length === 0,
+      run: () => {
+        void reopenClosedFile();
       },
     },
     {
@@ -3850,39 +7403,321 @@ export function AppShell({
         nativeUnavailable || documentConflicts[activeDocumentId] === undefined,
       run: () => openDocumentConflict(),
     },
-    ...formattingActions.map((action): AppCommand => ({
-      id: `format-${action.command}`,
-      label: `格式：${action.label}`,
-      keywords: action.command,
-      disabled: editUnavailable,
-      run: () => {
-        if (action.command === "image" && documentAdapter !== undefined) {
-          void importFolderImage();
-        } else editor.current?.format(action.command);
-      },
+    {
+      id: "resizeTable",
+      label: "表格：调整行列尺寸",
+      keywords: "表格大小 行数 列数 扩展 缩小 resize table dimensions",
+      disabled:
+        editUnavailable ||
+        formattingState?.documentId !== activeDocumentId ||
+        !formattingState.context.tableResize,
+      run: () => requestWritingInsertion("tableResize"),
+    },
+    ...createTableCommands(
+      applyTableEdit,
+      editUnavailable,
+      formattingState?.documentId === activeDocumentId
+        ? formattingState.context
+        : null,
+    ),
+    {
+      id: "codeLanguage",
+      label: "代码块：设置语言",
+      keywords:
+        "代码语言 高亮 围栏 语言标识 syntax highlighting fence code language",
+      disabled:
+        editUnavailable ||
+        formattingState?.documentId !== activeDocumentId ||
+        !formattingState.context.codeLanguage,
+      run: () => requestWritingInsertion("codeLanguage"),
+    },
+    ...textSnippets.map((snippet): AppCommand => ({
+      id: `text-snippet-${snippet.id}`,
+      label: `片段：${snippet.name}`,
+      keywords: "文本片段 插入片段 markdown snippet template 模板",
+      disabled: editUnavailable || standby,
+      disabledReason: session.readOnly ? "当前文档只读" : "请先打开或新建文档",
+      run: () => setNotice(insertWritingText(snippet.text, "片段")),
     })),
+    ...createFormattingCommands(
+      applyWritingFormat,
+      editUnavailable,
+      busy || !recoveryReady,
+      reservedWritingShortcuts,
+      formattingState?.documentId === activeDocumentId
+        ? formattingState.context
+        : null,
+    ).map((command) => ({
+      ...command,
+      disabled:
+        command.disabled ||
+        (command.id === "format-promoteHeading" &&
+          !(
+            formattingState?.documentId === activeDocumentId &&
+            isHeadingAdjustmentAvailable(
+              "promoteHeading",
+              formattingState.context,
+            )
+          )) ||
+        (command.id === "format-demoteHeading" &&
+          !(
+            formattingState?.documentId === activeDocumentId &&
+            isHeadingAdjustmentAvailable(
+              "demoteHeading",
+              formattingState.context,
+            )
+          )) ||
+        (command.id === "format-taskComplete" &&
+          !(
+            formattingState?.documentId === activeDocumentId &&
+            formattingState.context.taskStatus?.complete
+          )) ||
+        (command.id === "format-taskIncomplete" &&
+          !(
+            formattingState?.documentId === activeDocumentId &&
+            formattingState.context.taskStatus?.incomplete
+          )) ||
+        (command.id === "format-hardBreak" &&
+          !(
+            formattingState?.documentId === activeDocumentId &&
+            formattingState.context.hardBreak
+          )) ||
+        (command.id === "format-inlineMath" &&
+          !(
+            formattingState?.documentId === activeDocumentId &&
+            formattingState.context.inlineMath
+          )) ||
+        (command.id === "format-tableFromText" &&
+          !(
+            formattingState?.documentId === activeDocumentId &&
+            formattingState.context.tableFromText
+          )),
+      ...(command.id === "format-inlineMath"
+        ? { disabledReason: inlineMathUnavailableReason }
+        : command.id === "format-tableFromText"
+          ? { disabledReason: tableFromTextUnavailableReason }
+          : {}),
+    })),
+    {
+      ...plainTextPasteAction,
+      label: `编辑：${plainTextPasteAction.label}`,
+      disabled: editUnavailable || standby,
+      run: () => {
+        void pasteWritingPlainText();
+      },
+    },
     {
       id: "search",
       label: "查找 / 替换",
       keywords: "find search replace",
       shortcut: "Ctrl/⌘+F",
       disabled: !recoveryReady,
-      run: () => setSearchOpen(true),
+      run: () => openDocumentSearch("find", !searchOpen),
+    },
+    {
+      id: "select-document-all",
+      label: "编辑：全选文档",
+      keywords: "select all entire document 选择全文 全部选中",
+      shortcut: "Ctrl/⌘ A",
+      disabled: busy || !recoveryReady || standby,
+      run: () => selectEditorContext("all"),
+    },
+    {
+      id: "select-word-or-match",
+      label: "编辑：选择单词或下一处匹配",
+      keywords: "select word next occurrence 选择当前单词 追加匹配 多光标",
+      shortcut: "Ctrl/⌘ D",
+      disabled: busy || !recoveryReady || standby,
+      run: () => selectEditorContext("word"),
+    },
+    {
+      id: "select-current-line",
+      label: "编辑：选择当前行",
+      keywords: "select current line row 选行 当前行 表格行",
+      shortcut: "Ctrl/⌘ L",
+      disabled: busy || !recoveryReady,
+      run: () => selectEditorContext("line"),
+    },
+    {
+      id: "delete-current-word",
+      label: "编辑：删除当前单词",
+      keywords: "delete current word remove 删除单词 当前词 选区",
+      shortcut: reservedWritingShortcuts.includes("Mod-Shift-d")
+        ? undefined
+        : "Ctrl/⌘ Shift D",
+      disabled: editUnavailable,
+      run: deleteEditorWord,
+    },
+    {
+      id: "delete-current-block",
+      label: "编辑：删除段落/块",
+      keywords:
+        "delete remove current paragraph block 删除段落 当前块 整块 删除块",
+      disabled: editUnavailable,
+      run: deleteEditorBlock,
+    },
+    {
+      id: "delete-sentence-or-line",
+      label: "编辑：删除当前句或行",
+      keywords:
+        "delete sentence line row 删除句子 删句 删行 删除当前行 代码 公式",
+      shortcut: "Ctrl/⌘ Alt Shift L",
+      disabled: editUnavailable,
+      run: deleteEditorSentenceOrLine,
+    },
+    {
+      id: "duplicate-current-block",
+      label: "编辑：复制段落或块到下方",
+      keywords:
+        "duplicate paragraph block row 就地复制 重复段落 复制列表项 复制当前块",
+      disabled: editUnavailable,
+      run: () => runEditorRangeCommand("duplicateBlock"),
+    },
+    {
+      id: "move-block-up",
+      label: "编辑：上移段落或块",
+      keywords: editingListItem
+        ? "move paragraph block up 段落上移 向上移动 上移列表项"
+        : "move paragraph block up 段落上移 向上移动",
+      shortcut: "Alt ↑",
+      disabled: editUnavailable,
+      run: () => runEditorRangeCommand("moveBlockUp"),
+    },
+    {
+      id: "move-block-down",
+      label: "编辑：下移段落或块",
+      keywords: editingListItem
+        ? "move paragraph block down 段落下移 向下移动 下移列表项"
+        : "move paragraph block down 段落下移 向下移动",
+      shortcut: "Alt ↓",
+      disabled: editUnavailable,
+      run: () => runEditorRangeCommand("moveBlockDown"),
+    },
+    {
+      id: "move-section-up",
+      label: "编辑：上移当前章节",
+      keywords: "move chapter section up 上移章节 移动标题 提前整章",
+      disabled: editUnavailable,
+      run: () => runEditorRangeCommand("moveSectionUp"),
+    },
+    {
+      id: "move-section-down",
+      label: "编辑：下移当前章节",
+      keywords: "move chapter section down 下移章节 移动标题 后移整章",
+      disabled: editUnavailable,
+      run: () => runEditorRangeCommand("moveSectionDown"),
+    },
+    {
+      id: "select-style-scope",
+      label: "编辑：选择样式范围",
+      keywords: "select style scope cell 选区 样式 范围 单元格",
+      shortcut: "Ctrl/⌘ E",
+      disabled: busy || !recoveryReady,
+      run: () => selectEditorContext("scope"),
+    },
+    {
+      id: "select-section",
+      label: "编辑：选择当前章节",
+      keywords: "select chapter section 选中整章 选中章节 标题 子节",
+      disabled: busy || !recoveryReady,
+      run: () => selectEditorContext("section"),
+    },
+    {
+      id: "delete-style-scope",
+      label: "编辑：删除样式范围",
+      keywords: "delete styled scope inline remove 删除样式 行内 粗体 链接",
+      disabled: editUnavailable,
+      run: deleteEditorStyleScope,
+    },
+    {
+      id: "reveal-selection",
+      label: "编辑：跳转到选区",
+      keywords: "jump reveal selection cursor caret 光标 选区 返回 编辑位置",
+      shortcut: "Ctrl/⌘ J",
+      disabled: busy || !recoveryReady,
+      run: revealEditorSelection,
+    },
+    {
+      id: "jump-to-line",
+      label: "编辑：跳转到行",
+      keywords: "go to line column location 行号 列号 定位 位置",
+      shortcut: formatShortcut(settings.shortcuts.jumpToLine),
+      disabled: busy || !recoveryReady,
+      run: showLineJump,
+    },
+    {
+      id: "jump-document-start",
+      label: "编辑：跳到文首",
+      keywords: "go to top jump to beginning 文档开头 跳到顶部 首行",
+      shortcut: boundaryLabels.start,
+      disabled: busy || !recoveryReady || standby,
+      run: () => selectEditorContext("start"),
+    },
+    {
+      id: "jump-document-end",
+      label: "编辑：跳到文末",
+      keywords: "go to bottom jump to end 文档末尾 跳到底部 末行",
+      shortcut: boundaryLabels.end,
+      disabled: busy || !recoveryReady || standby,
+      run: () => selectEditorContext("end"),
     },
     {
       id: "outline",
       label: "视图：切换大纲",
       keywords: "outline",
       shortcut: formatShortcut(settings.shortcuts.toggleOutline),
-      run: () => setOutlineOpen((open) => !open),
+      run: toggleOutline,
     },
+    {
+      id: "outline-current",
+      label: "视图：定位当前标题",
+      keywords: "highlight current heading section 定位当前章节 查找所在章节",
+      disabled: !canRevealCurrentOutline,
+      disabledReason: "请先打开或新建文档",
+      run: revealCurrentOutline,
+    },
+    ...headingNavigationActions.map(
+      ({ id, label, key, keywords, direction }): AppCommand => ({
+        id: `heading-${id}`,
+        label: `导航：${label}`,
+        keywords,
+        shortcut: `Alt ${key}`,
+        disabled: !canRevealCurrentOutline,
+        run: () => void navigateAdjacentHeading(direction),
+      }),
+    ),
+    {
+      id: "return-link-origin",
+      label: "导航：返回链接来源",
+      keywords: "link back return anchor 返回原位 返回阅读 回到链接",
+      disabled: !canReturnFromLink,
+      disabledReason: "没有可返回的链接位置",
+      run: returnFromLink,
+    },
+    {
+      id: "forward-link-destination",
+      label: "导航：前往链接目的地",
+      keywords: "link forward destination anchor 链接前进 回到目标",
+      disabled: !canGoForwardToLink,
+      disabledReason: "没有可前进的链接位置",
+      run: goForwardToLink,
+    },
+    ...(["tree", "flat"] as const).map((display): AppCommand => ({
+      id: `outline-display-${display}`,
+      label: display === "flat" ? "视图：平铺大纲" : "视图：可折叠大纲",
+      keywords: `outline display 大纲 显示方式 ${display === "flat" ? "flat expanded 平铺" : "tree collapsible 层级"}`,
+      run: () => {
+        chooseOutlineDisplay(display);
+        showOutline();
+      },
+    })),
     ...(["source", "hybrid", "split"] as const).map((mode): AppCommand => ({
       id: `view-${mode}`,
       label: `视图：${mode === "source" ? "源码" : mode === "hybrid" ? "混合" : "双栏"}`,
       keywords: mode,
       run: () => {
         changeViewLayout(mode === "split" ? "split" : "single");
-        setEditorMode(mode === "hybrid" ? "hybrid" : "source");
+        changeEditorMode(mode === "hybrid" ? "hybrid" : "source");
       },
     })),
     {
@@ -3890,12 +7725,16 @@ export function AppShell({
       label: "图片：编辑当前图片",
       keywords: "image edit alt",
       disabled: busy || !recoveryReady,
-      run: () => {
-        const target = editor.current?.getImageTarget();
-        if (target == null)
-          setNotice("请先将光标放在图片引用中，或右键点击图片预览。");
-        else setImageOperations({ documentId: activeDocumentId, target });
-      },
+      run: openCurrentImageProperties,
+    },
+    {
+      id: "insert-footnote-reference",
+      label: "插入：引用已有脚注",
+      keywords:
+        "reuse footnote reference existing note 复用 共享脚注 重复引用 注脚",
+      disabled: editUnavailable,
+      run: () =>
+        requestWritingInsertion("footnote", { footnoteReference: true }),
     },
     {
       id: "dictionary-add",
@@ -3951,6 +7790,16 @@ export function AppShell({
         void printDocument();
       },
     },
+    {
+      id: "export-pdf",
+      label: "导出：PDF（含标题书签）",
+      keywords: "export pdf bookmark outline 书签",
+      disabled:
+        busy || !recoveryReady || documentAdapter?.exportPdf === undefined,
+      run: () => {
+        void exportPdf();
+      },
+    },
     ...(["appearance", "writing", "shortcuts", "about"] as const).map(
       (section): AppCommand => ({
         id: `settings-${section}`,
@@ -3968,42 +7817,326 @@ export function AppShell({
         },
       }),
     ),
+    {
+      id: "customize-toolbar",
+      label: "设置：自定义工具栏",
+      keywords: "customize toolbar pin 常用格式 固定 排序",
+      run: () => setToolbarCustomizationOpen(true),
+    },
+    {
+      id: "toggle-toolbar-position",
+      label:
+        settings.toolbarPosition === "top"
+          ? "视图：将工具栏移到底部"
+          : "视图：将工具栏移到顶部",
+      keywords:
+        "floating toolbar position 底部浮动工具栏 顶部工具栏 工具栏位置",
+      run: toggleToolbarPosition,
+    },
+    {
+      id: "replace",
+      label: "替换文本",
+      keywords: "find search replace 替换当前 全部替换",
+      shortcut: "Ctrl/⌘+H",
+      disabled: !recoveryReady,
+      run: () => openDocumentSearch("replace", !searchOpen),
+    },
+    ...(["next", "previous"] as const).map((direction): AppCommand => ({
+      id: `find-${direction}`,
+      label: direction === "next" ? "查找下一个" : "查找上一个",
+      keywords:
+        direction === "next" ? "find next 下一处" : "find previous 上一处",
+      shortcut: findShortcutLabels[direction].shortcut,
+      shortcutAliases: findShortcutLabels[direction].aliases,
+      disabled: busy || !recoveryReady,
+      run: () => continueDocumentSearch(direction),
+    })),
+    {
+      id: "find-select-matches",
+      label: "选中全部匹配",
+      keywords: "select all matches select occurrences 查找 多选 批量编辑",
+      disabled: busy || !recoveryReady,
+      run: () => {
+        if (searchQuery === "") openDocumentSearch("find", true);
+        else runDocumentSearch("selectMatches");
+      },
+    },
+    ...createWritingViewCommands(runToolbarWritingView, settings),
+    ...writingWhitespaceActions.map(
+      ({ mode, label, keywords }): AppCommand => ({
+        id: `view-${mode}`,
+        label:
+          mode === "showWhitespace"
+            ? `视图：${settings[mode] ? "隐藏" : "显示"}${label}`
+            : `视图：${settings[mode] ? "关闭" : "开启"}${label}`,
+        keywords,
+        run: () => runToolbarWritingView(mode),
+      }),
+    ),
+    ...createWritingWidthCommands(chooseWritingWidth),
+    ...createWritingSpacingCommands(chooseWritingSpacing),
+    ...createWritingFontCommands(settings.fontSize, adjustWritingFontSize),
+    {
+      id: "view-focus-editor-toolbar",
+      label: "视图：聚焦格式工具栏",
+      keywords: "focus editor toolbar keyboard 格式 插入 工具栏 键盘",
+      shortcut: "F10",
+      run: focusEditorToolbar,
+    },
+    ...(hasSplitPreview
+      ? [
+          {
+            id: "view-focus-preview",
+            label: "视图：聚焦双栏预览",
+            keywords: "focus split preview 双栏 阅读 预览 焦点",
+            shortcut: "F6",
+            run: focusSplitPreview,
+          },
+          {
+            id: "view-focus-source-editor",
+            label: "视图：从预览回到编辑",
+            keywords: "focus source editor 双栏 返回 正文 焦点",
+            shortcut: "F6",
+            run: focusEditor,
+          },
+        ]
+      : []),
+    ...(fullscreenSupported
+      ? [
+          {
+            id: "view-fullscreen",
+            label: fullscreen ? "视图：退出全屏" : "视图：进入全屏",
+            keywords: "全屏 窗口 fullscreen full screen",
+            shortcut: fullscreenShortcut(),
+            disabled: changingFullscreen,
+            run: () => void toggleFullscreen(),
+          },
+        ]
+      : []),
+    {
+      id: "closeDocument",
+      label: "文件：关闭当前文档",
+      keywords: "close current document tab 关闭 当前文档 标签页",
+      shortcut: formatShortcut(settings.shortcuts.closeDocument),
+      disabled: busy || !recoveryReady || standby,
+      disabledReason: "请先打开或新建文档",
+      run: closeActiveDocument,
+    },
+    ...([-1, 1] as const).map((direction): AppCommand => ({
+      id: direction === 1 ? "nextDocument" : "previousDocument",
+      label: `文件：${direction === 1 ? "下一个" : "上一个"}文档`,
+      keywords:
+        direction === 1
+          ? "next document tab 下一文档 标签页"
+          : "previous document tab 上一文档 标签页",
+      shortcut:
+        direction === 1 ? navigationLabels.next : navigationLabels.previous,
+      shortcutAliases: direction === 1 ? navigationLabels.nextAliases : [],
+      disabled: busy || !recoveryReady || standby || workspace.tabs.length < 2,
+      disabledReason: "请先打开至少两个文档",
+      run: () => navigateDocument(direction),
+    })),
   ];
-  const collapsedOutlineItems =
-    collapsedOutlineState.documentId === activeDocumentId
-      ? collapsedOutlineState.items
-      : new Set<number>();
+  const commands = commandDefinitions.map((command) => ({
+    ...command,
+    disabledReason: describeUnavailableCommand(command, {
+      busy,
+      recoveryReady,
+      readOnly: session.readOnly,
+      nativeAvailable: documentAdapter !== undefined,
+      pdfAvailable: documentAdapter?.exportPdf !== undefined,
+      documentSaved: session.path !== null && session.diskFingerprint !== null,
+      standby,
+    }),
+  }));
   const statistics =
     statisticsState?.documentId === activeDocumentId
       ? statisticsState.statistics
       : null;
-  const visibleOutlineItems = deriveOutlineView(
-    outlineItems,
-    outlineFilter,
-    collapsedOutlineItems,
+  const activeOutline =
+    outlineState?.documentId === activeDocumentId ? outlineState : null;
+  const outlineItems = activeOutline?.items ?? noOutlineItems;
+  const outlineReady = Boolean(
+    activeOutline && editor.current?.isOutlineCurrent(outlineItems),
   );
-
-  function runDocumentSearch(
-    action: "next" | "previous" | "replace" | "replaceAll",
-  ) {
-    const applied = editor.current?.runSearch(
-      searchQuery,
-      replacement,
-      searchOptions,
-      action,
+  const collapsedOutlineItems =
+    activeOutline?.collapsed ?? noCollapsedOutlineItems;
+  const currentOutlineItem = activeOutline?.current ?? null;
+  const flatOutline = settings.outlineDisplay === "flat";
+  const filteringOutline = outlineFilter.trim() !== "";
+  const visibleOutlineItems = useMemo(
+    () =>
+      deriveOutlineView(
+        outlineItems,
+        outlineFilter,
+        flatOutline ? noCollapsedOutlineItems : collapsedOutlineItems,
+      ),
+    [outlineItems, outlineFilter, flatOutline, collapsedOutlineItems],
+  );
+  const outlineSectionMoves = useMemo(
+    () => deriveOutlineSectionMoves(outlineItems),
+    [outlineItems],
+  );
+  const outlineBranches = useMemo(
+    () =>
+      outlineItems.filter(
+        (item, index) => (outlineItems[index + 1]?.level ?? 0) > item.level,
+      ),
+    [outlineItems],
+  );
+  const canExpandOutline =
+    outlineReady &&
+    !filteringOutline &&
+    outlineBranches.some(({ from }) => collapsedOutlineItems.has(from));
+  const canCollapseOutline =
+    outlineReady &&
+    !filteringOutline &&
+    outlineBranches.some(({ from }) => !collapsedOutlineItems.has(from));
+  function setAllOutlineBranches(collapse: boolean) {
+    if (collapse ? !canCollapseOutline : !canExpandOutline) return;
+    editor.current?.setOutlineCollapsedItems(outlineItems, () =>
+      collapse
+        ? new Set(outlineBranches.map(({ from }) => from))
+        : noCollapsedOutlineItems,
     );
-    if (!applied) {
-      setNotice(
-        searchQuery.trim() === ""
-          ? "请先输入查找内容。"
-          : searchOptions.regularExpression
-            ? "没有匹配项，或正则表达式无效。"
-            : "没有匹配项。",
-      );
-    } else {
-      setNotice(null);
-    }
   }
+  const toggleOutlineHeading = useCallback(
+    (from: number) => {
+      editor.current?.setOutlineCollapsedItems(outlineItems, (current) => {
+        const items = new Set(current);
+        if (items.has(from)) items.delete(from);
+        else items.add(from);
+        return items;
+      });
+    },
+    [outlineItems],
+  );
+  const jumpToOutlineHeading = useCallback(
+    (from: number) => {
+      const sourceEditor = editor.current;
+      if (sourceEditor?.isOutlineCurrent(outlineItems))
+        sourceEditor.revealPosition(from);
+    },
+    [outlineItems],
+  );
+  const moveOutlineHeading = useCallback(
+    (from: number, direction: -1 | 1) => {
+      if (!editor.current?.isOutlineCurrent(outlineItems)) return;
+      runEditorRangeCommand(
+        direction === -1 ? "moveSectionUp" : "moveSectionDown",
+        from,
+      );
+    },
+    [outlineItems, runEditorRangeCommand],
+  );
+  const selectOutlineSection = useCallback(
+    (from: number) => {
+      if (editor.current?.isOutlineCurrent(outlineItems))
+        selectEditorContext("section", from);
+    },
+    [outlineItems, selectEditorContext],
+  );
+  const requestOutlinePlacement = useCallback(
+    (from: number, trigger: HTMLButtonElement | null) => {
+      const owner = editor.current;
+      if (
+        !owner ||
+        editUnavailable ||
+        owner.isComposing() ||
+        workspaceRef.current.activeId !== activeDocumentId
+      )
+        return;
+      const source = outlineItems.find((item) => item.from === from);
+      const targets = owner.getSectionPlacementTargets(outlineItems, from);
+      if (!source || targets.length === 0) {
+        setNotice("此章节没有可移动到的同级章节。");
+        trigger?.focus();
+        return;
+      }
+      setSectionPlacement({
+        documentId: activeDocumentId,
+        editor: owner,
+        items: outlineItems,
+        source,
+        targets,
+        trigger,
+      });
+    },
+    [activeDocumentId, editUnavailable, outlineItems],
+  );
+  const copyOutlineHeadingLink = useCallback(
+    (from: number) => {
+      const owner = editor.current;
+      if (
+        !owner?.isOutlineCurrent(outlineItems) ||
+        !recoveryReady ||
+        busyRef.current ||
+        owner.isComposing() ||
+        workspaceRef.current.activeId !== activeDocumentId
+      )
+        return;
+      const text = markdownLinkForOutlineHeading(outlineItems, from);
+      if (text !== null)
+        void copyPlainText(
+          owner,
+          activeDocumentId,
+          text,
+          "已复制 Markdown 标题链接，可粘贴到本文档。",
+        );
+    },
+    [activeDocumentId, copyPlainText, outlineItems, recoveryReady],
+  );
+  useLayoutEffect(() => {
+    // Moving within a large outline only changes the old and new marks.
+    // Keep those attributes independent of the memoized heading list.
+    const row =
+      outlineVisible && currentOutlineItem
+        ? document.getElementById(`outline-heading-${currentOutlineItem.from}`)
+        : null;
+    if (row === outlineMarkedHeading.current) return;
+    outlineMarkedHeading.current?.removeAttribute("aria-current");
+    row?.setAttribute("aria-current", "location");
+    outlineMarkedHeading.current = row;
+  }, [currentOutlineItem, outlineVisible, visibleOutlineItems]);
+  useLayoutEffect(() => {
+    if (!pendingOutlineReveal) return;
+    if (
+      pendingOutlineReveal.documentId !== activeDocumentId ||
+      pendingOutlineReveal.editor !== editor.current ||
+      !outlineVisible
+    ) {
+      setPendingOutlineReveal(null);
+      return;
+    }
+    if (!outlineReady) return;
+    if (!currentOutlineItem) {
+      setNotice("当前位置之前没有可定位的标题。");
+      setPendingOutlineReveal(null);
+      return;
+    }
+    const row = outlineMarkedHeading.current;
+    if (row) {
+      focusOutlineHeading(row);
+      setPendingOutlineReveal(null);
+      return;
+    }
+    if (outlineFilter.trim() !== "") setOutlineFilter("");
+    if (!flatOutline) {
+      editor.current?.setOutlineCollapsedItems(outlineItems, (collapsed) =>
+        expandOutlineAncestors(outlineItems, currentOutlineItem, collapsed),
+      );
+    }
+  }, [
+    activeDocumentId,
+    currentOutlineItem,
+    flatOutline,
+    outlineFilter,
+    outlineItems,
+    outlineReady,
+    outlineVisible,
+    pendingOutlineReveal,
+    visibleOutlineItems,
+  ]);
 
   return (
     <main
@@ -4013,6 +8146,7 @@ export function AppShell({
       data-typewriter-mode={settings.typewriterMode}
       data-editor-mode={editorMode}
       data-view-layout={viewLayout}
+      data-fullscreen={fullscreen}
       aria-busy={busy || !recoveryReady}
     >
       {compiledDocumentStyles === "" ? null : (
@@ -4030,9 +8164,10 @@ export function AppShell({
               type="button"
               role="radio"
               aria-checked={viewLayout === "single" && editorMode === "source"}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 changeViewLayout("single");
-                setEditorMode("source");
+                changeEditorMode("source");
               }}
             >
               源码
@@ -4041,9 +8176,10 @@ export function AppShell({
               type="button"
               role="radio"
               aria-checked={viewLayout === "single" && editorMode === "hybrid"}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 changeViewLayout("single");
-                setEditorMode("hybrid");
+                changeEditorMode("hybrid");
               }}
             >
               混合
@@ -4052,8 +8188,9 @@ export function AppShell({
               type="button"
               role="radio"
               aria-checked={viewLayout === "split"}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
-                setEditorMode("source");
+                changeEditorMode("source");
                 changeViewLayout("split");
               }}
             >
@@ -4066,6 +8203,20 @@ export function AppShell({
           {isDirty(session) ? " · 未保存" : ""}
         </span>
         <div className="titlebar-actions" aria-label="文档操作">
+          {fullscreen ? (
+            <button
+              type="button"
+              title={`退出全屏（${fullscreenShortcut()}）`}
+              disabled={changingFullscreen}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                editor.current?.focus();
+                void toggleFullscreen();
+              }}
+            >
+              退出全屏
+            </button>
+          ) : null}
           <button
             type="button"
             title={`命令面板（${formatShortcut(settings.shortcuts.commandPalette)}）`}
@@ -4074,12 +8225,22 @@ export function AppShell({
           >
             命令
           </button>
+          <EditMenu
+            commands={commands}
+            standby={standby}
+            onKeyDown={handleDisclosureKeyDown}
+            onToggle={handleTopMenuToggle}
+          />
           <button
             type="button"
-            title="查找 / 替换（Ctrl/⌘ F）"
+            title="查找（Ctrl/⌘ F）/ 替换（Ctrl/⌘ H）"
             disabled={!recoveryReady}
             aria-expanded={searchOpen}
-            onClick={() => setSearchOpen((open) => !open)}
+            onClick={() =>
+              searchOpen
+                ? closeDocumentSearch()
+                : openDocumentSearch("find", true)
+            }
           >
             查找 / 替换
           </button>
@@ -4123,12 +8284,7 @@ export function AppShell({
               <button
                 type="button"
                 disabled={!documentAdapter || busy || !recoveryReady}
-                onClick={(event) => {
-                  void openFolderWorkspace();
-                  event.currentTarget
-                    .closest(".file-menu")
-                    ?.removeAttribute("open");
-                }}
+                onClick={() => void openFolderWorkspace()}
               >
                 打开文件夹
               </button>
@@ -4156,6 +8312,120 @@ export function AppShell({
                   </option>
                 ))}
               </select>
+              {recentWorkspaces.length > 0 ? (
+                <select
+                  aria-label="最近文件夹"
+                  value=""
+                  disabled={nativeUnavailable}
+                  onChange={(event) => {
+                    const root = event.currentTarget.value;
+                    if (root) void openFolderWorkspace(root);
+                  }}
+                >
+                  <option value="">最近文件夹</option>
+                  {recentWorkspaces.map((root) => (
+                    <option key={root} value={root}>
+                      {displayLocalPath(root)}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              <button
+                type="button"
+                data-shortcut-action="reopenClosedFile"
+                disabled={nativeUnavailable || closedFilePaths.length === 0}
+                title={formatShortcut(settings.shortcuts.reopenClosedFile)}
+                onClick={(event) => {
+                  void reopenClosedFile();
+                  event.currentTarget
+                    .closest(".file-menu")
+                    ?.removeAttribute("open");
+                }}
+              >
+                重新打开关闭的文件
+              </button>
+              <button
+                type="button"
+                data-shortcut-action="closeDocument"
+                disabled={busy || !recoveryReady || standby}
+                title={formatShortcut(settings.shortcuts.closeDocument)}
+                onClick={(event) => {
+                  const menu =
+                    event.currentTarget.closest<HTMLDetailsElement>(
+                      ".file-menu",
+                    );
+                  const returnToEditor = menu?.contains(document.activeElement);
+                  if (menu) menu.open = false;
+                  // Restore the focus owner before opening a confirmation so
+                  // canceling does not leave focus on a hidden menu item.
+                  if (returnToEditor) editor.current?.focus();
+                  closeActiveDocument();
+                }}
+              >
+                关闭当前文档
+              </button>
+              {([-1, 1] as const).map((direction) => (
+                <button
+                  key={direction}
+                  type="button"
+                  data-document-navigation={
+                    direction === 1 ? "next" : "previous"
+                  }
+                  disabled={
+                    busy ||
+                    !recoveryReady ||
+                    standby ||
+                    workspace.tabs.length < 2
+                  }
+                  title={
+                    direction === 1
+                      ? navigationLabels.next
+                      : navigationLabels.previous
+                  }
+                  onClick={() => navigateDocument(direction)}
+                >
+                  {direction === 1 ? "下一个文档" : "上一个文档"}
+                </button>
+              ))}
+              <button
+                type="button"
+                data-shortcut-action="quickOpen"
+                title={formatShortcut(settings.shortcuts.quickOpen)}
+                disabled={busy || !recoveryReady}
+                onClick={showQuickOpen}
+              >
+                快速打开
+              </button>
+              <button
+                type="button"
+                data-shortcut-action="workspaceSearch"
+                title={formatShortcut(settings.shortcuts.workspaceSearch)}
+                disabled={workspaceSearchDisabled}
+                onClick={showWorkspaceSearch}
+              >
+                全局搜索
+              </button>
+              {folderWorkspace !== null ? (
+                <>
+                  <button
+                    type="button"
+                    data-shortcut-action="toggleWorkspaceFiles"
+                    title={formatShortcut(
+                      settings.shortcuts.toggleWorkspaceFiles,
+                    )}
+                    onClick={toggleWorkspaceFiles}
+                  >
+                    {workspaceFilesAction}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || !recoveryReady || !activeWorkspaceEntry}
+                    onClick={() => locateWorkspaceEntry(activeWorkspaceEntry)}
+                  >
+                    在工作区定位当前文件
+                  </button>
+                </>
+              ) : null}
               <button
                 type="button"
                 data-shortcut-action="saveDocumentAs"
@@ -4287,6 +8557,22 @@ export function AppShell({
                     <option value="dark">深色</option>
                   </select>
                 </label>
+                <label>
+                  编辑工具栏位置
+                  <select
+                    value={settings.toolbarPosition}
+                    onChange={(event) =>
+                      setToolbarPosition(
+                        event.currentTarget.value === "bottom"
+                          ? "bottom"
+                          : "top",
+                      )
+                    }
+                  >
+                    <option value="top">顶部</option>
+                    <option value="bottom">底部浮动</option>
+                  </select>
+                </label>
                 <fieldset className="document-theme-settings">
                   <legend>文档主题与 CSS</legend>
                   <label>
@@ -4412,18 +8698,55 @@ export function AppShell({
                   字号
                   <input
                     type="range"
-                    min="12"
-                    max="24"
+                    min={editorFontSize.min}
+                    max={editorFontSize.max}
                     value={settings.fontSize}
                     onChange={(event) =>
                       updateSettings({
-                        ...settings,
+                        ...settingsRef.current,
                         fontSize: Number(event.currentTarget.value),
                       })
                     }
                   />
                   <output>{settings.fontSize}px</output>
                 </label>
+                <label>
+                  写作区宽度
+                  <select
+                    value={settings.writingWidth}
+                    onChange={(event) =>
+                      chooseWritingWidth(
+                        resolveWritingWidth(event.currentTarget.value).id,
+                      )
+                    }
+                  >
+                    {writingWidthPresets.map(({ id, label }) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {writingSpacingFields.map(({ id, label }) => (
+                  <label key={id}>
+                    {label}
+                    <select
+                      value={settings[id]}
+                      onChange={(event) =>
+                        chooseWritingSpacing(
+                          id,
+                          resolveWritingSpacing(event.currentTarget.value),
+                        )
+                      }
+                    >
+                      {writingSpacingPresets.map(({ id, label }) => (
+                        <option key={id} value={id}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
                 <label>
                   <input
                     type="checkbox"
@@ -4437,6 +8760,173 @@ export function AppShell({
                   />
                   自动换行
                 </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.codeLineNumbers}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settings,
+                        codeLineNumbers: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  显示代码块行号
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.wrapPreviewCode}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settingsRef.current,
+                        wrapPreviewCode: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  双栏预览代码自动换行
+                </label>
+                <label>
+                  默认代码块语言
+                  <select
+                    aria-label="默认代码块语言"
+                    value={settings.defaultCodeLanguage}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settingsRef.current,
+                        defaultCodeLanguage: event.currentTarget.value,
+                      })
+                    }
+                  >
+                    <option value="">未指定</option>
+                    <option value="last-used">
+                      {settings.lastCodeLanguage
+                        ? `上次使用（${settings.lastCodeLanguage}）`
+                        : "上次使用"}
+                    </option>
+                    {codeLanguageChoices.map(({ id, label }) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.applyCodeLanguageToTypedFences}
+                    disabled={settings.defaultCodeLanguage === ""}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settingsRef.current,
+                        applyCodeLanguageToTypedFences:
+                          event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  手写围栏回车时应用默认语言
+                </label>
+                <label title="默认手动缩进每级 4 列，自动缩进按代码语言">
+                  代码缩进宽度
+                  <select
+                    aria-label="代码缩进宽度"
+                    value={settings.codeIndentWidth ?? ""}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settingsRef.current,
+                        codeIndentWidth: parseCodeIndentWidth(
+                          Number(event.currentTarget.value),
+                        ),
+                      })
+                    }
+                  >
+                    <option value="">默认</option>
+                    {codeIndentWidths.map((width) => (
+                      <option key={width} value={width}>
+                        {width} 个空格
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label title="适用于 JavaScript、TypeScript、JSON、JSONC、CSS、HTML、Python 和 Rust 代码块">
+                  <input
+                    type="checkbox"
+                    checked={settings.autoIndentCodeOnShiftTab}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settingsRef.current,
+                        autoIndentCodeOnShiftTab: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  Shift+Tab 自动缩进所选代码
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.showWhitespace}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settingsRef.current,
+                        showWhitespace: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  显示编辑区空白标记
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.preserveSoftLineBreaks}
+                    aria-describedby="soft-line-break-hint"
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settings,
+                        preserveSoftLineBreaks: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  在预览和导出中保留段内换行
+                </label>
+                <small className="settings-hint" id="soft-line-break-hint">
+                  保留 Markdown
+                  段内的单个换行，适用于双栏预览和各类导出；不修改正文。
+                </small>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.preserveConsecutiveSpaces}
+                    aria-describedby="consecutive-space-hint"
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settings,
+                        preserveConsecutiveSpaces: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  在预览和导出中保留连续空格
+                </label>
+                <small className="settings-hint" id="consecutive-space-hint">
+                  保留正文中连续两个及以上的空格，适用于双栏预览和各类导出；不修改正文。
+                </small>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.scriptDelimiters}
+                    aria-describedby="script-delimiters-hint"
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settingsRef.current,
+                        scriptDelimiters: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  识别 Typora 上标和下标语法
+                </label>
+                <small className="settings-hint" id="script-delimiters-hint">
+                  在混合编辑、预览和导出中识别 X^2^ 和
+                  H~2~O。删除线使用两个波浪号。
+                </small>
                 <label>
                   <input
                     type="checkbox"
@@ -4479,6 +8969,37 @@ export function AppShell({
                 <label>
                   <input
                     type="checkbox"
+                    checked={settings.emojiSuggestions}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settingsRef.current,
+                        emojiSuggestions: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  输入表情名称时显示补全
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.copyMarkdownAsPlainText}
+                    aria-describedby="copy-markdown-hint"
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settings,
+                        copyMarkdownAsPlainText: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  复制时以 Markdown 作为纯文本
+                </label>
+                <small className="settings-hint" id="copy-markdown-hint">
+                  混合模式普通复制与剪切时，文本编辑器可获得
+                  Markdown；富文本目标仍可使用 HTML 格式。
+                </small>
+                <label>
+                  <input
+                    type="checkbox"
                     checked={settings.spellcheckEnabled}
                     onChange={(event) =>
                       updateSettings({
@@ -4516,6 +9037,33 @@ export function AppShell({
                   onAdd={addCustomWord}
                   onRemove={removeCustomWord}
                 />
+                <label>
+                  图片导入目录
+                  <select
+                    aria-label="图片导入目录"
+                    value={settings.imageAssetDirectory}
+                    onChange={(event) =>
+                      updateSettings({
+                        ...settings,
+                        imageAssetDirectory: event.currentTarget
+                          .value as AppSettings["imageAssetDirectory"],
+                      })
+                    }
+                  >
+                    <option value="workspace-assets">
+                      工作区根目录 / assets
+                    </option>
+                    <option value="document-assets">
+                      文档所在目录 / assets
+                    </option>
+                    <option value="document-stem">
+                      文档所在目录 / 文档名.assets
+                    </option>
+                  </select>
+                </label>
+                <small className="settings-hint">
+                  用于选择、粘贴和拖入图片，保留已有图片与引用。单独打开文件时，工作区根目录指文档所在目录。
+                </small>
                 <label>
                   <input
                     type="checkbox"
@@ -4619,201 +9167,40 @@ export function AppShell({
             onToggle={handleTopMenuToggle}
           >
             <summary>导出</summary>
-            <div className="export-panel">
-              <label>
-                纸张
-                <select
-                  aria-label="打印纸张"
-                  value={settings.printLayout.pageSize}
-                  onChange={(event) =>
-                    updateSettings({
-                      ...settings,
-                      printLayout: {
-                        ...settings.printLayout,
-                        pageSize: event.currentTarget.value as "A4" | "Letter",
-                      },
-                    })
-                  }
-                >
-                  <option value="A4">A4</option>
-                  <option value="Letter">Letter</option>
-                </select>
-              </label>
-              <label>
-                方向
-                <select
-                  aria-label="打印方向"
-                  value={settings.printLayout.orientation}
-                  onChange={(event) =>
-                    updateSettings({
-                      ...settings,
-                      printLayout: {
-                        ...settings.printLayout,
-                        orientation: event.currentTarget.value as
-                          "portrait" | "landscape",
-                      },
-                    })
-                  }
-                >
-                  <option value="portrait">纵向</option>
-                  <option value="landscape">横向</option>
-                </select>
-              </label>
-              <label>
-                边距
-                <select
-                  aria-label="打印边距"
-                  value={settings.printLayout.margin}
-                  onChange={(event) =>
-                    updateSettings({
-                      ...settings,
-                      printLayout: {
-                        ...settings.printLayout,
-                        margin: event.currentTarget.value as
-                          "normal" | "narrow" | "wide",
-                      },
-                    })
-                  }
-                >
-                  <option value="normal">标准（20 mm）</option>
-                  <option value="narrow">窄（10 mm）</option>
-                  <option value="wide">宽（30 mm）</option>
-                </select>
-              </label>
-              <label>
-                一级标题间分页
-                <input
-                  aria-label="一级标题间分页"
-                  type="checkbox"
-                  checked={
-                    settings.printLayout.pageBreakBetweenTopLevelHeadings
-                  }
-                  onChange={(event) =>
-                    updateSettings({
-                      ...settings,
-                      printLayout: {
-                        ...settings.printLayout,
-                        pageBreakBetweenTopLevelHeadings:
-                          event.currentTarget.checked,
-                      },
-                    })
-                  }
-                />
-              </label>
-              <label>
-                PDF 页眉
-                <input
-                  aria-label="PDF 页眉模板"
-                  type="text"
-                  maxLength={MAXIMUM_PRINT_TEMPLATE_CHARACTERS}
-                  placeholder="${title}"
-                  value={settings.printLayout.headerTemplate}
-                  onChange={(event) =>
-                    updateSettings({
-                      ...settings,
-                      printLayout: {
-                        ...settings.printLayout,
-                        headerTemplate: event.currentTarget.value,
-                      },
-                    })
-                  }
-                />
-              </label>
-              <label>
-                PDF 页脚
-                <input
-                  aria-label="PDF 页脚模板"
-                  type="text"
-                  maxLength={MAXIMUM_PRINT_TEMPLATE_CHARACTERS}
-                  placeholder="第 ${pageNo} / ${pageCount} 页"
-                  value={settings.printLayout.footerTemplate}
-                  onChange={(event) =>
-                    updateSettings({
-                      ...settings,
-                      printLayout: {
-                        ...settings.printLayout,
-                        footerTemplate: event.currentTarget.value,
-                      },
-                    })
-                  }
-                />
-              </label>
-              <small>
-                {"页眉页脚支持 ${title}、${pageNo}、${pageCount}；留空关闭。"}
-              </small>
-              <label>
-                图片清晰度
-                <select
-                  aria-label="图片导出清晰度"
-                  value={settings.imageExportScale}
-                  onChange={(event) =>
-                    updateSettings({
-                      ...settings,
-                      imageExportScale: Number(event.currentTarget.value) as
-                        1 | 2,
-                    })
-                  }
-                >
-                  <option value="1">1×</option>
-                  <option value="2">2×</option>
-                </select>
-              </label>
-              <button
-                type="button"
-                disabled={busy || !recoveryReady}
-                onClick={() => void exportImage()}
-              >
-                导出 PNG 图片
-              </button>
-              <button
-                type="button"
-                disabled={busy || !recoveryReady}
-                onClick={() => void exportHtml("styled")}
-              >
-                导出带样式 HTML
-              </button>
-              <button
-                type="button"
-                disabled={busy || !recoveryReady}
-                onClick={() => void exportHtml("unstyled")}
-              >
-                导出无样式 HTML
-              </button>
-              <button
-                type="button"
-                disabled={
-                  busy || !recoveryReady || documentAdapter === undefined
-                }
-                onClick={() => void exportDocx()}
-              >
-                导出 DOCX（Pandoc）
-              </button>
-              {pandocStatus !== null && !pandocStatus.available ? (
-                <button
-                  type="button"
-                  disabled={busy || documentAdapter === undefined}
-                  onClick={() =>
-                    void documentAdapter?.openExternalUrl(
-                      pandocStatus.installUrl,
-                    )
-                  }
-                >
-                  查看 Pandoc 安装说明
-                </button>
-              ) : null}
-              <button
-                type="button"
-                disabled={busy || !recoveryReady}
-                onClick={() => void printDocument()}
-              >
-                打印 / PDF
-              </button>
-              <small>
-                {pandocStatus?.available === true
-                  ? `DOCX：${pandocStatus.version ?? "Pandoc 可用"}。`
-                  : "DOCX 需要桌面环境中的可选 Pandoc；PDF 由系统打印对话框生成。"}
-              </small>
-            </div>
+            <ExportControls
+              settings={settings}
+              disabled={busy || !recoveryReady}
+              nativeAvailable={documentAdapter !== undefined}
+              pdfAvailable={documentAdapter?.exportPdf !== undefined}
+              pandocStatus={pandocStatus}
+              docxReference={docxReference}
+              docxReferenceLoading={docxReferenceLoading}
+              docxReferenceError={docxReferenceError}
+              onDocxReferenceImport={(file) => void importDocxReference(file)}
+              onDocxReferenceClear={() => void clearDocxReference()}
+              onSettings={updateSettings}
+              onImage={() => {
+                void exportImage();
+              }}
+              onHtml={(style) => {
+                void exportHtml(style);
+              }}
+              onDocx={() => {
+                void exportDocx();
+              }}
+              onPdf={() => {
+                void exportPdf();
+              }}
+              onPrint={() => {
+                void printDocument();
+              }}
+              onPandocInstall={() => {
+                if (pandocStatus !== null)
+                  void documentAdapter?.openExternalUrl(
+                    pandocStatus.installUrl,
+                  );
+              }}
+            />
           </details>
           <button
             type="button"
@@ -4828,54 +9215,101 @@ export function AppShell({
         </div>
       </header>
       {searchOpen ? (
-        <section className="document-search" aria-label="文档查找替换">
-          <label>
-            查找
-            <input
-              ref={searchInput}
-              type="text"
-              aria-label="查找"
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  runDocumentSearch(event.shiftKey ? "previous" : "next");
-                } else if (event.key === "Escape") {
-                  setSearchOpen(false);
-                  editor.current?.focus();
+        <section
+          className="document-search"
+          aria-label="文档查找替换"
+          onKeyDown={(event) => {
+            if (isImeComposing(event.nativeEvent)) return;
+            if (event.key === "Escape") {
+              event.preventDefault();
+              closeDocumentSearch();
+            } else if (event.key === "Enter") {
+              if (event.target === searchInput.current) {
+                event.preventDefault();
+                runDocumentSearch(event.shiftKey ? "previous" : "next");
+              } else if (
+                replaceOpen &&
+                event.target === replacementInput.current &&
+                !event.shiftKey &&
+                !session.readOnly
+              ) {
+                event.preventDefault();
+                runDocumentSearch("replace");
+              }
+            }
+          }}
+        >
+          <div className="document-search-query">
+            <label>
+              查找
+              <input
+                ref={searchInput}
+                type="text"
+                aria-label="查找"
+                aria-invalid={
+                  currentSearchStatus?.kind === "invalid" || undefined
                 }
-              }}
-            />
-          </label>
-          <label>
-            替换
-            <input
-              type="text"
-              aria-label="替换"
-              value={replacement}
-              onChange={(event) => setReplacement(event.currentTarget.value)}
-            />
-          </label>
-          <button type="button" onClick={() => runDocumentSearch("previous")}>
+                aria-describedby={
+                  searchFeedback ? "document-search-matches" : undefined
+                }
+                value={searchQuery}
+                onChange={(event) => {
+                  setSearchQuery(event.currentTarget.value);
+                  setSearchOptions((options) =>
+                    options.literalSelection
+                      ? { ...options, literalSelection: false }
+                      : options,
+                  );
+                }}
+              />
+            </label>
+            <output
+              id="document-search-matches"
+              role="status"
+              aria-atomic="true"
+            >
+              {searchFeedback}
+            </output>
+          </div>
+          <button
+            type="button"
+            title={findShortcutLabels.previous.shortcut}
+            aria-keyshortcuts={findShortcutLabels.previous.aria}
+            onClick={() => runDocumentSearch("previous")}
+          >
             上一个
           </button>
-          <button type="button" onClick={() => runDocumentSearch("next")}>
+          <button
+            type="button"
+            title={findShortcutLabels.next.shortcut}
+            aria-keyshortcuts={findShortcutLabels.next.aria}
+            onClick={() => runDocumentSearch("next")}
+          >
             下一个
           </button>
           <button
             type="button"
-            disabled={session.readOnly}
-            onClick={() => runDocumentSearch("replace")}
+            aria-label={replaceOpen ? "收起替换" : "显示替换"}
+            aria-expanded={replaceOpen}
+            aria-controls="document-replace-controls"
+            onClick={() => openDocumentSearch(replaceOpen ? "find" : "replace")}
           >
-            替换当前
+            {replaceOpen ? "收起" : "替换"}
           </button>
           <button
             type="button"
-            disabled={session.readOnly}
-            onClick={() => runDocumentSearch("replaceAll")}
+            aria-label="选中全部匹配"
+            title="选择查找范围内的匹配项以便统一编辑"
+            onClick={() => runDocumentSearch("selectMatches")}
           >
-            全部替换
+            选中匹配
+          </button>
+          <button
+            type="button"
+            aria-label="关闭查找替换"
+            onClick={closeDocumentSearch}
+          >
+            关闭
           </button>
           <label>
             <input
@@ -4914,21 +9348,71 @@ export function AppShell({
                 setSearchOptions((options) => ({
                   ...options,
                   regularExpression: checked,
+                  literalSelection: false,
                 }));
               }}
             />
             正则表达式
           </label>
-          <button
-            type="button"
-            aria-label="关闭查找替换"
-            onClick={() => {
-              setSearchOpen(false);
-              editor.current?.focus();
-            }}
+          <label title="将查找和替换限制在所选文本中">
+            <input
+              type="checkbox"
+              checked={searchScoped}
+              onChange={() => {
+                setNotice(
+                  editor.current?.toggleSearchScope()
+                    ? null
+                    : "请先在正文中选择一段文字，再启用仅选区。",
+                );
+              }}
+            />
+            仅选区
+          </label>
+          <div
+            id="document-replace-controls"
+            className="document-search-replace"
+            role="group"
+            aria-label="替换操作"
+            hidden={!replaceOpen}
           >
-            关闭
-          </button>
+            <label>
+              替换
+              <input
+                ref={replacementInput}
+                type="text"
+                aria-label="替换"
+                placeholder={
+                  searchOptions.regularExpression ? "例如 [$0]" : undefined
+                }
+                title={
+                  searchOptions.regularExpression
+                    ? "$0 引用完整匹配，$1 引用第一组，$$ 输入美元符号"
+                    : undefined
+                }
+                aria-description={
+                  searchOptions.regularExpression
+                    ? "$0 引用完整匹配，$1 引用第一组，$$ 输入美元符号"
+                    : undefined
+                }
+                value={replacement}
+                onChange={(event) => setReplacement(event.currentTarget.value)}
+              />
+            </label>
+            <button
+              type="button"
+              disabled={session.readOnly}
+              onClick={() => runDocumentSearch("replace")}
+            >
+              替换当前
+            </button>
+            <button
+              type="button"
+              disabled={session.readOnly}
+              onClick={() => runDocumentSearch("replaceAll")}
+            >
+              全部替换
+            </button>
+          </div>
         </section>
       ) : null}
       <div
@@ -4937,7 +9421,7 @@ export function AppShell({
         aria-live="polite"
         aria-atomic="true"
       >
-        {notice}
+        {visibleNotice}
       </div>
       <nav className="document-tabs" aria-label="打开的文档" hidden={standby}>
         <div className="document-tabs-inner">
@@ -5054,8 +9538,30 @@ export function AppShell({
                 value.diskFingerprint !== null,
             )
           }
+          canRevealInWorkspace={
+            !busy && recoveryReady && tabMenuWorkspaceEntry !== undefined
+          }
           onAction={handleTabMenuAction}
           onClose={closeTabMenu}
+        />
+      ) : null}
+      {selectionMenu?.documentId === activeDocumentId ? (
+        <EditorSelectionMenu
+          x={selectionMenu.x}
+          y={selectionMenu.y}
+          readOnly={session.readOnly}
+          onClose={closeSelectionMenu}
+          link={selectionMenu.linkDestination !== undefined}
+          editableLink={selectionMenu.editableLink !== undefined}
+          hasSelection={selectionMenu.hasSelection}
+          code={selectionMenu.code}
+          hasFormula={selectionMenu.formula !== undefined}
+          hasDiagram={selectionMenu.diagramSource !== undefined}
+          table={selectionMenu.table}
+          onTableAction={handleTableContextMenuAction}
+          onAction={(action) => {
+            void handleSelectionMenuAction(action);
+          }}
         />
       ) : null}
       {documentConflicts[activeDocumentId] !== undefined ? (
@@ -5076,143 +9582,138 @@ export function AppShell({
       <section
         id="editor-workspace"
         className="workspace"
+        onFocusCapture={
+          workspaceFilesOverlayOpen
+            ? dismissWorkspaceOverlayForTarget
+            : undefined
+        }
+        onPointerDownCapture={
+          workspaceFilesOverlayOpen
+            ? dismissWorkspaceOverlayForTarget
+            : undefined
+        }
         role={standby ? "region" : "tabpanel"}
         aria-label={standby ? "Markdown 编辑区" : undefined}
         aria-labelledby={
           standby ? undefined : `workspace-tab-${activeTabIndex}`
         }
       >
-        <div
-          ref={toolbarRef}
-          className="editor-toolbar"
-          role="toolbar"
-          aria-label="Markdown 格式与插入工具"
-          onKeyDown={handleToolbarKeyDown}
-        >
-          <button
-            type="button"
-            aria-pressed={outlineOpen}
-            data-toolbar-index="0"
-            tabIndex={toolbarTabStopIndex === 0 ? 0 : -1}
-            onFocus={() => setToolbarFocusIndex(0)}
-            onClick={() => setOutlineOpen((open) => !open)}
-          >
-            大纲
-          </button>
-          {visibleFormattingActions.map((action, index) => {
-            const toolbarIndex = index + 1;
-            return (
-              <button
-                key={action.command}
-                type="button"
-                aria-label={action.title}
-                title={action.title}
-                disabled={!recoveryReady || session.readOnly}
-                data-toolbar-index={toolbarIndex}
-                tabIndex={toolbarTabStopIndex === toolbarIndex ? 0 : -1}
-                onFocus={() => setToolbarFocusIndex(toolbarIndex)}
-                onClick={() => {
-                  if (action.command === "image" && documentAdapter) {
-                    void importFolderImage();
-                  } else {
-                    editor.current?.format(action.command);
-                  }
-                }}
-              >
-                {action.label}
-              </button>
-            );
-          })}
-          <details className="format-menu" onKeyDown={handleDisclosureKeyDown}>
-            <summary>更多格式</summary>
-            <div
-              className="format-panel"
-              role="group"
-              aria-label="更多格式命令"
-            >
-              {moreFormattingActions.map((action) => (
-                <button
-                  key={action.command}
-                  type="button"
-                  aria-label={action.title}
-                  title={action.title}
-                  disabled={!recoveryReady || session.readOnly}
-                  onClick={(event) => {
-                    if (action.command === "image" && documentAdapter) {
-                      void importFolderImage();
-                    } else {
-                      editor.current?.format(action.command);
-                    }
-                    event.currentTarget
-                      .closest(".format-menu")
-                      ?.removeAttribute("open");
-                  }}
-                >
-                  {action.label}
-                </button>
-              ))}
-              <button
-                type="button"
-                aria-pressed={settings.focusMode}
-                onClick={() =>
-                  updateSettings({
-                    ...settings,
-                    focusMode: !settings.focusMode,
-                  })
+        <EditorToolbar
+          toolbarRef={editorToolbar}
+          quickCommands={settings.toolbarCommands}
+          position={settings.toolbarPosition}
+          onTogglePosition={toggleToolbarPosition}
+          linkActionsAvailable={toolbarLinkActionsAvailable}
+          editableLinkAvailable={toolbarEditableLinkAvailable}
+          onEditLink={editCurrentWritingLink}
+          onImageProperties={openCurrentImageProperties}
+          onEditDiagram={() => requestWritingInsertion("diagramEdit")}
+          onDiagramImage={(action) => void runDiagramImageAction(action)}
+          onEditFormula={() => requestWritingInsertion("formulaEdit")}
+          onFinishMathBlock={() => {
+            if (!busyRef.current && recoveryReady)
+              editor.current?.finishMathBlock();
+          }}
+          onLinkAction={runToolbarLinkAction}
+          onCustomize={() => setToolbarCustomizationOpen(true)}
+          reservedShortcuts={reservedWritingShortcuts}
+          copyDisabled={busy || !recoveryReady || standby}
+          copyShortcut={formatShortcut(settings.shortcuts.copyMarkdown)}
+          onCopyFormat={(format) => {
+            void copyWritingContent(format);
+          }}
+          onCopyFormula={(format) => void copyWritingFormula(format)}
+          onPastePlainText={() => {
+            void pasteWritingPlainText();
+          }}
+          disabled={!recoveryReady || session.readOnly}
+          commands={commands}
+          history={activeHistory}
+          onHistory={(command) => {
+            editor.current?.[command]();
+          }}
+          context={
+            formattingState?.documentId === activeDocumentId
+              ? formattingState.context
+              : null
+          }
+          outlineOpen={outlineVisible}
+          focusMode={settings.focusMode}
+          typewriterMode={settings.typewriterMode}
+          codeLineNumbers={settings.codeLineNumbers}
+          writingWidth={settings.writingWidth}
+          writingSpacing={settings}
+          onWritingSpacing={chooseWritingSpacing}
+          onWritingWidth={chooseWritingWidth}
+          headingNavigationDisabled={!canRevealCurrentOutline}
+          onNavigateHeading={(direction) =>
+            void navigateAdjacentHeading(direction)
+          }
+          fontSize={settings.fontSize}
+          whitespace={settings}
+          fullscreen={
+            fullscreenSupported
+              ? {
+                  active: fullscreen,
+                  changing: changingFullscreen,
+                  shortcut: fullscreenShortcut(),
+                  onToggle: toggleFullscreen,
                 }
-              >
-                专注
-              </button>
-              <button
-                type="button"
-                aria-pressed={settings.typewriterMode}
-                onClick={() =>
-                  updateSettings({
-                    ...settings,
-                    typewriterMode: !settings.typewriterMode,
-                  })
-                }
-              >
-                打字机
-              </button>
-              <details
-                className="table-tools"
-                onKeyDown={handleDisclosureKeyDown}
-              >
-                <summary>表格结构操作</summary>
-                <div role="toolbar" aria-label="表格结构操作">
-                  {tableActions.map((action) => (
-                    <button
-                      key={action.command}
-                      type="button"
-                      disabled={!recoveryReady || session.readOnly}
-                      onClick={() => {
-                        const applied =
-                          editor.current?.editTable(action.command) ?? false;
-                        setNotice(
-                          applied
-                            ? `已${action.label}`
-                            : "请先将光标置于可执行该操作的表格单元格",
-                        );
-                      }}
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </div>
-                <small>表格内按 Tab / Shift+Tab 切换单元格</small>
-              </details>
-            </div>
-          </details>
-        </div>
+              : null
+          }
+          onAdjustWritingFont={adjustWritingFontSize}
+          onFocusPreview={hasSplitPreview ? focusSplitPreview : undefined}
+          onReturnFromLink={canReturnFromLink ? returnFromLink : undefined}
+          onGoForwardToLink={canGoForwardToLink ? goForwardToLink : undefined}
+          onOutline={toggleOutline}
+          onFormat={applyWritingFormat}
+          navigationDisabled={busy || !recoveryReady}
+          onReturnToEditor={focusEditor}
+          onEdit={(command) => {
+            if (command === "selectLine") selectEditorContext("line");
+            else if (command === "selectScope") selectEditorContext("scope");
+            else if (command === "selectSection")
+              selectEditorContext("section");
+            else runEditorRangeCommand(command);
+          }}
+          onToggleWritingView={(mode) => {
+            const current = settingsRef.current;
+            updateSettings({ ...current, [mode]: !current[mode] });
+          }}
+          onTable={applyTableEdit}
+          onTableResize={() => requestWritingInsertion("tableResize")}
+          onCodeLanguage={() => requestWritingInsertion("codeLanguage")}
+        />
         <div className="workspace-body">
+          {workspaceFilesOverlayOpen ? (
+            <button
+              type="button"
+              className="workspace-files-backdrop"
+              tabIndex={-1}
+              aria-label="收起工作区侧栏并返回编辑"
+              onClick={returnToEditorFromWorkspaceFiles}
+            />
+          ) : null}
           {folderWorkspace === null ? null : (
             <WorkspaceFiles
               key={folderWorkspace.root}
               workspace={folderWorkspace}
+              hidden={workspaceFilesHidden}
+              activeEntry={activeWorkspaceEntry}
+              revealRef={workspaceFileTree}
               busy={busy}
               onOpen={(entry) => void openFolderDocument(entry)}
+              canInsertLink={
+                activeWorkspaceEntry !== undefined && !editUnavailable
+              }
+              onInsertLink={insertWorkspaceFileLink}
+              linkDropPoint={(x, y) =>
+                editor.current?.documentLinkDropPoint(x, y) ?? null
+              }
               onRefresh={() => void refreshFolderWorkspace()}
+              onSwitchFolder={() =>
+                void openFolderWorkspace(folderWorkspace.root)
+              }
               onClose={() => void closeFolderWorkspace()}
               onCreateFile={createFolderDocument}
               onCreateDirectory={createFolderDirectory}
@@ -5225,37 +9726,121 @@ export function AppShell({
               onCopyImageWithReferences={copyFolderImageWithReferences}
               onDelete={deleteFolderEntry}
               searchAvailable={workspaceSearchAvailable}
+              searchFocusRequest={workspaceSearchFocusRequest}
               searchPhase={workspaceSearchState.phase}
               searchMatches={workspaceSearchState.matches}
               searchTruncated={workspaceSearchState.truncated}
               onOpenSearchMatch={openFolderSearchMatch}
               onStartSearch={startFolderSearch}
               onCancelSearch={cancelFolderSearch}
+              onExitSearch={returnToEditorFromWorkspaceFiles}
+              onDismissOverlay={
+                workspaceFilesOverlayOpen
+                  ? returnToEditorFromWorkspaceFiles
+                  : undefined
+              }
             />
           )}
-          {outlineOpen ? (
-            <nav className="outline-panel" aria-label="文档大纲">
-              <div className="outline-heading">
-                <strong>文档大纲</strong>
-                <span>
-                  {visibleOutlineItems.length === outlineItems.length
-                    ? `${outlineItems.length} 个标题`
-                    : `${visibleOutlineItems.length} / ${outlineItems.length} 个标题`}
-                </span>
+          {outlineVisible ? (
+            <nav
+              ref={outlinePanel}
+              className="outline-panel"
+              aria-label="文档大纲"
+              aria-description="上下方向键浏览标题，左右方向键操作分支，Enter 跳转，Esc 返回编辑器。"
+            >
+              <div className="outline-controls">
+                <div className="outline-heading">
+                  <strong>文档大纲</strong>
+                  <span>
+                    {visibleOutlineItems.length === outlineItems.length
+                      ? `${outlineItems.length} 个标题`
+                      : `${visibleOutlineItems.length} / ${outlineItems.length} 个标题`}
+                  </span>
+                  <select
+                    aria-label="大纲显示方式"
+                    value={settings.outlineDisplay}
+                    onChange={(event) =>
+                      chooseOutlineDisplay(
+                        event.currentTarget.value === "flat" ? "flat" : "tree",
+                      )
+                    }
+                  >
+                    <option value="tree">可折叠</option>
+                    <option value="flat">平铺</option>
+                  </select>
+                </div>
+                {!flatOutline && outlineBranches.length > 0 ? (
+                  <div className="outline-branches">
+                    <button
+                      type="button"
+                      aria-disabled={!canExpandOutline}
+                      onClick={() => setAllOutlineBranches(false)}
+                    >
+                      全部展开
+                    </button>
+                    <button
+                      type="button"
+                      aria-disabled={!canCollapseOutline}
+                      onClick={() => setAllOutlineBranches(true)}
+                    >
+                      全部折叠
+                    </button>
+                  </div>
+                ) : null}
+                <div className="outline-tools">
+                  <label className="outline-filter">
+                    <span>筛选标题</span>
+                    <input
+                      type="search"
+                      aria-label="筛选大纲"
+                      aria-description="按向下键浏览结果，或按 Enter 跳转到第一个匹配标题。"
+                      value={outlineFilter}
+                      placeholder="筛选标题…"
+                      onChange={(event) =>
+                        setOutlineFilter(event.currentTarget.value)
+                      }
+                      onKeyDown={(event) => {
+                        if (
+                          !outlineReady ||
+                          !visibleOutlineItems.length ||
+                          event.altKey ||
+                          event.ctrlKey ||
+                          event.metaKey ||
+                          event.shiftKey ||
+                          isImeComposing(event.nativeEvent)
+                        )
+                          return;
+                        if (
+                          event.key === "Enter" &&
+                          filteringOutline &&
+                          !event.repeat
+                        ) {
+                          event.preventDefault();
+                          jumpToOutlineHeading(visibleOutlineItems[0]!.from);
+                        } else if (event.key === "ArrowDown") {
+                          const first =
+                            outlinePanel.current?.querySelector<HTMLButtonElement>(
+                              ".outline-jump:not(:disabled)",
+                            );
+                          if (first) {
+                            event.preventDefault();
+                            focusOutlineHeading(first);
+                          }
+                        }
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="outline-reveal"
+                    onClick={revealCurrentOutline}
+                    disabled={!canRevealCurrentOutline || !currentOutlineItem}
+                  >
+                    定位当前标题
+                  </button>
+                </div>
               </div>
-              <label className="outline-filter">
-                <span>筛选标题</span>
-                <input
-                  type="search"
-                  aria-label="筛选大纲"
-                  value={outlineFilter}
-                  placeholder="筛选标题…"
-                  onChange={(event) =>
-                    setOutlineFilter(event.currentTarget.value)
-                  }
-                />
-              </label>
-              {outlineLoading ? (
+              {!activeOutline ? (
                 <p className="outline-empty" role="status">
                   正在分析标题…
                 </p>
@@ -5264,63 +9849,25 @@ export function AppShell({
               ) : visibleOutlineItems.length === 0 ? (
                 <p className="outline-empty">没有匹配的标题</p>
               ) : (
-                <ol className="outline-list">
-                  {visibleOutlineItems.map((item) => {
-                    const collapsed = collapsedOutlineItems.has(item.from);
-                    return (
-                      <li key={item.from}>
-                        <div
-                          className="outline-row"
-                          style={{
-                            paddingLeft: `${6 + (item.level - 1) * 14}px`,
-                          }}
-                        >
-                          {item.hasChildren && outlineFilter.trim() === "" ? (
-                            <button
-                              className="outline-toggle"
-                              type="button"
-                              aria-label={`${collapsed ? "展开" : "折叠"}：${item.text}`}
-                              aria-expanded={!collapsed}
-                              onClick={() =>
-                                setCollapsedOutlineState((current) => {
-                                  const next = new Set(
-                                    current.documentId === activeDocumentId
-                                      ? current.items
-                                      : [],
-                                  );
-                                  if (next.has(item.from))
-                                    next.delete(item.from);
-                                  else next.add(item.from);
-                                  return {
-                                    documentId: activeDocumentId,
-                                    items: next,
-                                  };
-                                })
-                              }
-                            >
-                              <span aria-hidden="true">
-                                {collapsed ? "▸" : "▾"}
-                              </span>
-                            </button>
-                          ) : (
-                            <span className="outline-toggle-placeholder" />
-                          )}
-                          <button
-                            className="outline-jump"
-                            type="button"
-                            title={`跳转到：${item.text}`}
-                            onClick={() =>
-                              editor.current?.revealPosition(item.from)
-                            }
-                          >
-                            <span aria-hidden="true">H{item.level}</span>
-                            {item.text}
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ol>
+                <DocumentOutlineList
+                  key={activeDocumentId}
+                  items={visibleOutlineItems}
+                  outlineSnapshot={outlineItems}
+                  collapsed={collapsedOutlineItems}
+                  updating={!outlineReady}
+                  filtering={filteringOutline}
+                  flat={flatOutline}
+                  sectionMoves={outlineSectionMoves}
+                  actionsDisabled={busy || !recoveryReady || !outlineReady}
+                  moveDisabled={editUnavailable}
+                  onToggle={toggleOutlineHeading}
+                  onJump={jumpToOutlineHeading}
+                  onMove={moveOutlineHeading}
+                  onPlace={requestOutlinePlacement}
+                  onSelect={selectOutlineSection}
+                  onCopyLink={copyOutlineHeadingLink}
+                  onReturnToEditor={focusEditor}
+                />
               )}
             </nav>
           ) : null}
@@ -5334,38 +9881,91 @@ export function AppShell({
             />
           </div>
           {viewLayout === "split" ? (
-            <section className="split-preview" aria-label="文档预览">
+            <section
+              ref={splitPreviewPane}
+              className="split-preview"
+              aria-label="文档预览"
+            >
               <div className="split-preview-heading">
                 <span>预览 · {documentName}</span>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={settings.synchronizedScrolling}
-                    onChange={(event) =>
-                      updateSettings({
-                        ...settings,
-                        synchronizedScrolling: event.currentTarget.checked,
-                      })
-                    }
-                  />
-                  同步滚动
-                </label>
+                <div className="split-preview-actions">
+                  {canReturnFromLink ? (
+                    <button type="button" onClick={returnFromLink}>
+                      返回链接来源
+                    </button>
+                  ) : null}
+                  {canGoForwardToLink ? (
+                    <button type="button" onClick={goForwardToLink}>
+                      前往链接目的地
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-keyshortcuts="F6"
+                    title="回到编辑（F6）"
+                    onClick={focusEditor}
+                  >
+                    回到编辑
+                  </button>
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label="预览代码换行"
+                      checked={settings.wrapPreviewCode}
+                      onChange={(event) =>
+                        updateSettings({
+                          ...settingsRef.current,
+                          wrapPreviewCode: event.currentTarget.checked,
+                        })
+                      }
+                    />
+                    代码换行
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={settings.synchronizedScrolling}
+                      onChange={(event) =>
+                        updateSettings({
+                          ...settings,
+                          synchronizedScrolling: event.currentTarget.checked,
+                        })
+                      }
+                    />
+                    同步滚动
+                  </label>
+                </div>
               </div>
               {splitPreviewError === null ? (
-                splitPreviewHtml === "" ||
-                splitPreviewIdentity?.documentId !== activeDocumentId ? (
-                  <p role="status">正在更新预览…</p>
-                ) : (
+                hasSplitPreview ? (
                   <SplitPreview
+                    onViewKey={handleViewKey}
+                    onOpenLink={openPreviewLink}
+                    onRememberLinkJump={rememberPreviewLinkJump}
+                    linkReturn={
+                      previewLinkReturn?.documentId === activeDocumentId
+                        ? previewLinkReturn.anchor
+                        : undefined
+                    }
+                    onLinkReturnApplied={clearPreviewLinkReturn}
                     html={splitPreviewHtml}
                     getSourceEditor={getSourceEditor}
                     synchronized={settings.synchronizedScrolling}
+                    codeLineNumbers={settings.codeLineNumbers}
+                    wrapCode={settings.wrapPreviewCode}
+                    lineHeight={writingLineHeights[settings.writingLineSpacing]}
+                    paragraphGap={
+                      writingParagraphGaps[settings.writingParagraphSpacing]
+                        .preview
+                    }
                     current={
                       splitPreviewIdentity.revision === session.currentRevision
                     }
                     positions={previewPositions}
                     documentId={activeDocumentId}
                   />
+                ) : (
+                  <p role="status">正在更新预览…</p>
                 )
               ) : (
                 <p role="status">预览失败：{splitPreviewError}</p>
@@ -5403,6 +10003,13 @@ export function AppShell({
           loading={conflictLoading}
           busy={busy}
           error={conflictError}
+          readOnly={
+            session.readOnly || (conflictDisk?.session.readOnly ?? false)
+          }
+          onApplyHunk={applyConflictHunk}
+          onSaveMerge={() => {
+            void saveMergedDocument();
+          }}
           onRefresh={() => {
             if (conflictTarget !== null) void loadConflictDisk(conflictTarget);
           }}
@@ -5418,14 +10025,430 @@ export function AppShell({
           onClose={closeDocumentConflict}
         />
       ) : null}
+      {toolbarCustomizationOpen ? (
+        <ToolbarCustomization
+          value={settings.toolbarCommands}
+          reservedShortcuts={reservedWritingShortcuts}
+          onApply={(toolbarCommands) =>
+            updateSettings({ ...settingsRef.current, toolbarCommands })
+          }
+          onClose={() => {
+            setToolbarCustomizationOpen(false);
+            editor.current?.focus();
+          }}
+        />
+      ) : null}
       {commandPaletteOpen ? (
         <CommandPalette
           commands={commands}
+          documentId={activeDocumentId}
           onClose={() => {
             setCommandPaletteOpen(false);
             editor.current?.focus();
           }}
         />
+      ) : null}
+      {quickOpenVisible ? (
+        <QuickOpen
+          tabs={standby ? [] : workspace.tabs}
+          recent={recentDocuments}
+          workspace={folderWorkspace}
+          onClose={closeQuickOpen}
+          onOpen={openQuickOpenItem}
+        />
+      ) : null}
+      {lineJump !== null ? (
+        <GoToLine
+          initial={lineJump.initial}
+          resolve={resolveLineJump}
+          onJump={applyLineJump}
+          onClose={() => setLineJump(null)}
+        />
+      ) : null}
+      {sectionPlacement?.documentId === activeDocumentId ? (
+        <SectionPlacementDialog
+          section={sectionPlacement.source.text}
+          targets={sectionPlacement.targets}
+          disabled={editUnavailable}
+          onClose={() => {
+            const { editor: owner, trigger } = sectionPlacement;
+            setSectionPlacement(null);
+            window.requestAnimationFrame(() => {
+              if (editor.current !== owner) return;
+              if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+              else owner.focus();
+            });
+          }}
+          onApply={async (target, side, stillWanted) => {
+            const {
+              editor: owner,
+              documentId,
+              items,
+              source,
+            } = sectionPlacement;
+            const isActive = () =>
+              stillWanted() &&
+              owner === editor.current &&
+              workspaceRef.current.activeId === documentId &&
+              !busyRef.current;
+            if (
+              editUnavailable ||
+              !isActive() ||
+              !owner.isOutlineCurrent(items)
+            )
+              return "文档已变化，请关闭后重新选择章节。";
+            if (pendingLayoutAnchor.current?.editor === owner)
+              pendingLayoutAnchor.current = null;
+            readyPositionReveal.current = null;
+            pendingReveal.current = null;
+            headingNavigationRequest.current++;
+            const intent = ++contextSelectionIntent.current;
+            const result = await owner.placeSection(
+              items,
+              source.from,
+              target,
+              side,
+              () => isActive() && intent === contextSelectionIntent.current,
+            );
+            if (result === "applied") {
+              setSectionPlacement(null);
+              window.requestAnimationFrame(() => {
+                if (editor.current === owner) owner.focus();
+              });
+              return null;
+            }
+            return result === "cancelled"
+              ? "编辑位置已变化，请重新选择章节。"
+              : "无法在保留 Markdown 结构的情况下移动到此位置。";
+          }}
+        />
+      ) : null}
+      {writingInsertion?.documentId === activeDocumentId ? (
+        writingInsertion.kind === "writingSymbols" ? (
+          <SymbolPicker
+            disabled={editUnavailable}
+            onClose={closeWritingInsertion}
+            onInsert={(text) => {
+              const problem = insertWritingText(text, "符号", writingInsertion);
+              if (!problem) setWritingInsertion(null);
+              return problem;
+            }}
+          />
+        ) : writingInsertion.kind === "textSnippets" ? (
+          <TextSnippetDialog
+            snippets={textSnippets}
+            selection={
+              Math.abs(
+                writingInsertion.selection.anchor -
+                  writingInsertion.selection.head,
+              ) <= textSnippetLimits.text
+                ? writingInsertion.text.slice(
+                    Math.min(
+                      writingInsertion.selection.anchor,
+                      writingInsertion.selection.head,
+                    ),
+                    Math.max(
+                      writingInsertion.selection.anchor,
+                      writingInsertion.selection.head,
+                    ),
+                  )
+                : ""
+            }
+            disabled={editUnavailable}
+            onChange={updateTextSnippets}
+            onClose={closeWritingInsertion}
+            onInsert={(snippet) => {
+              const current = textSnippets.find(({ id }) => id === snippet.id);
+              if (
+                current?.name !== snippet.name ||
+                current.text !== snippet.text
+              )
+                return "此片段已在其他窗口修改，请重新选择。";
+              const problem = insertWritingText(
+                snippet.text,
+                "片段",
+                writingInsertion,
+              );
+              if (!problem) setWritingInsertion(null);
+              return problem;
+            }}
+          />
+        ) : writingInsertion.kind === "documentInfo" &&
+          writingInsertion.information ? (
+          <DocumentInformationEditor
+            target={writingInsertion.information}
+            disabled={editUnavailable}
+            onClose={closeWritingInsertion}
+            onApply={(patch) => {
+              if (
+                editUnavailable ||
+                editor.current !== writingInsertion.editor ||
+                editor.current.getText() !== writingInsertion.text
+              )
+                return "文档已变化，请关闭后重新打开文档信息。";
+              const error = editor.current.editDocumentInformation(
+                writingInsertion.information!,
+                patch,
+              );
+              if (error) return error;
+              setWritingInsertion(null);
+              const current = editor.current;
+              window.requestAnimationFrame(() => {
+                if (editor.current === current) current.focus();
+              });
+              return null;
+            }}
+          />
+        ) : writingInsertion.kind === "link" && writingInsertion.link ? (
+          <LinkEditor
+            target={writingInsertion.link}
+            clipboardAddress={writingInsertion.clipboardLinkAddress}
+            loadHeadings={writingInsertion.editor.readHeadingLinks}
+            loadWorkspaceHeadings={loadWorkspaceHeadings}
+            workspace={folderWorkspace}
+            documentPath={session.path}
+            disabled={editUnavailable}
+            onClose={closeWritingInsertion}
+            onApply={(label, source, remove) => {
+              if (
+                editUnavailable ||
+                editor.current !== writingInsertion.editor ||
+                editor.current.getText() !== writingInsertion.text
+              )
+                return "文档已变化，请关闭后重新打开链接编辑。";
+              if (
+                !editor.current.editLink(
+                  writingInsertion.link!,
+                  label,
+                  source,
+                  remove,
+                )
+              )
+                return "无法修改此处链接，请关闭后重新选择。";
+              finishWritingInsertion(editor.current);
+              return null;
+            }}
+            onApplyHeading={async (label, heading, stillWanted, source) => {
+              const owner = writingInsertion.editor;
+              const isCurrent = () =>
+                stillWanted() &&
+                editor.current === owner &&
+                workspaceRef.current.activeId === writingInsertion.documentId &&
+                !busyRef.current;
+              if (
+                editUnavailable ||
+                !isCurrent() ||
+                owner.getText() !== writingInsertion.text
+              )
+                return "文档已变化，请关闭后重新打开链接编辑。";
+              const result = await owner.editLinkToHeading(
+                writingInsertion.link!,
+                label,
+                heading,
+                isCurrent,
+                source,
+              );
+              if (result === "applied") {
+                finishWritingInsertion(owner);
+                return null;
+              }
+              if (result === "missing")
+                return "应用链接后找不到所选标题，请重新选择目标。";
+              return "无法修改此处链接，请关闭后重新选择。";
+            }}
+          />
+        ) : writingInsertion.kind === "alert" && writingInsertion.alert ? (
+          <AlertEditor
+            target={writingInsertion.alert}
+            disabled={editUnavailable}
+            onClose={closeWritingInsertion}
+            onApply={(kind) => {
+              const current = editor.current;
+              if (
+                editUnavailable ||
+                current !== writingInsertion.editor ||
+                workspaceRef.current.activeId !== writingInsertion.documentId ||
+                current.getText() !== writingInsertion.text
+              ) {
+                return "文档已变化，请关闭后重新选择提示块。";
+              }
+              current.restoreSelection(writingInsertion.selection);
+              if (!current.editAlert(kind))
+                return "无法修改当前位置的提示块，请重新选择。";
+              finishWritingInsertion(current);
+              return null;
+            }}
+          />
+        ) : writingInsertion.kind === "footnote" &&
+          writingInsertion.footnote ? (
+          <FootnoteEditor
+            target={writingInsertion.footnote}
+            disabled={editUnavailable}
+            initiallyReuse={writingInsertion.initiallyReuseFootnote}
+            onClose={closeWritingInsertion}
+            onApply={(value) => {
+              const current = editor.current;
+              if (
+                editUnavailable ||
+                current !== writingInsertion.editor ||
+                workspaceRef.current.activeId !== writingInsertion.documentId ||
+                current.getText() !== writingInsertion.text
+              )
+                return "文档已变化，请关闭后重新打开脚注编辑。";
+              const target = writingInsertion.footnote!;
+              if (value.kind === "reference") {
+                if (!current.insertFootnoteReference(target, value.identifier))
+                  return "此处无法识别脚注引用，请换一个正文位置。";
+              } else if (!current.editFootnote(target, value.content))
+                return "无法修改此处脚注，请关闭后重新选择。";
+              finishWritingInsertion(current);
+              return null;
+            }}
+          />
+        ) : writingInsertion.kind === "codeLanguage" &&
+          writingInsertion.codeLanguage ? (
+          <CodeFenceLanguage
+            target={writingInsertion.codeLanguage}
+            disabled={editUnavailable}
+            onClose={closeWritingInsertion}
+            onApply={(info) => {
+              if (
+                editUnavailable ||
+                editor.current !== writingInsertion.editor ||
+                editor.current.getText() !== writingInsertion.text
+              )
+                return "文档已变化，请关闭后重新设置代码语言。";
+              const current = editor.current;
+              if (
+                !current.editCodeFenceInfo(writingInsertion.codeLanguage!, info)
+              )
+                return "当前代码块不可修改，请关闭后重新选择。";
+              rememberCodeLanguageRef.current(info);
+              setWritingInsertion(null);
+              window.requestAnimationFrame(() => {
+                if (editor.current === current) current.focus();
+              });
+              return null;
+            }}
+          />
+        ) : writingInsertion.kind === "tableResize" &&
+          writingInsertion.tableResize ? (
+          <TableResizing
+            target={writingInsertion.tableResize}
+            disabled={editUnavailable}
+            onClose={closeWritingInsertion}
+            onApply={(size) => {
+              if (
+                editUnavailable ||
+                editor.current !== writingInsertion.editor ||
+                editor.current.getText() !== writingInsertion.text
+              )
+                return "文档已变化，请关闭后重新调整表格。";
+              if (
+                !editor.current.resizeTable(writingInsertion.tableResize!, size)
+              )
+                return "无法调整当前表格，请关闭后重新选择。";
+              setWritingInsertion(null);
+              const current = editor.current;
+              window.requestAnimationFrame(() => {
+                if (editor.current === current) current.focus();
+              });
+              return null;
+            }}
+          />
+        ) : writingInsertion.kind === "formulaEdit" &&
+          writingInsertion.formulaEdit ? (
+          <SourcePreviewEditor
+            format="latex"
+            inline={!writingInsertion.formulaEdit.displayMode}
+            initialSource={writingInsertion.formulaEdit.source}
+            disabled={editUnavailable}
+            renderPreview={complexRenderers.katex!}
+            onClose={closeWritingInsertion}
+            onApply={(source) => {
+              const current = editor.current;
+              if (
+                editUnavailable ||
+                current !== writingInsertion.editor ||
+                workspaceRef.current.activeId !== writingInsertion.documentId ||
+                current.getText() !== writingInsertion.text
+              )
+                return "文档已变化，请关闭后重新打开公式编辑。";
+              if (!current.editFormula(writingInsertion.formulaEdit!, source))
+                return "无法保留原公式边界，请检查美元符号或代码围栏。";
+              finishWritingInsertion(current);
+              return null;
+            }}
+          />
+        ) : writingInsertion.kind === "diagramEdit" &&
+          writingInsertion.diagramEdit ? (
+          <SourcePreviewEditor
+            format="mermaid"
+            initialSource={writingInsertion.diagramEdit.source}
+            disabled={editUnavailable}
+            renderPreview={complexRenderers.mermaid!}
+            onClose={closeWritingInsertion}
+            onApply={(source) => {
+              const current = editor.current;
+              if (
+                editUnavailable ||
+                current !== writingInsertion.editor ||
+                workspaceRef.current.activeId !== writingInsertion.documentId ||
+                current.getText() !== writingInsertion.text
+              )
+                return "文档已变化，请关闭后重新打开图表编辑。";
+              if (!current.editDiagram(writingInsertion.diagramEdit!, source))
+                return "无法保留原图表围栏，请检查源码中的围栏标记。";
+              finishWritingInsertion(current);
+              return null;
+            }}
+          />
+        ) : writingInsertion.kind === "diagram" ? (
+          <DiagramInsertion
+            disabled={editUnavailable}
+            renderPreview={complexRenderers.mermaid!}
+            onClose={closeWritingInsertion}
+            onApply={(template) => {
+              if (
+                editUnavailable ||
+                editor.current !== writingInsertion.editor ||
+                editor.current.getText() !== writingInsertion.text
+              )
+                return "文档已变化，请关闭后重新选择插入位置。";
+              editor.current.restoreSelection(writingInsertion.selection);
+              if (!editor.current.insertDiagram(template))
+                return "无法确认此处的完整块边界，请移至普通段落后重试，并确认代码围栏已闭合。";
+              setWritingInsertion(null);
+              const current = editor.current;
+              window.requestAnimationFrame(() => {
+                if (editor.current === current) current.focus();
+              });
+              return null;
+            }}
+          />
+        ) : (
+          <TableInsertion
+            disabled={editUnavailable}
+            onClose={closeWritingInsertion}
+            onApply={(size) => {
+              if (
+                editUnavailable ||
+                editor.current !== writingInsertion.editor ||
+                editor.current.getText() !== writingInsertion.text
+              )
+                return "文档已变化，请关闭后重新选择插入位置。";
+              editor.current.restoreSelection(writingInsertion.selection);
+              if (!editor.current.insertTable(size))
+                return "无法插入表格，请检查行列数。";
+              setWritingInsertion(null);
+              const current = editor.current;
+              window.requestAnimationFrame(() => {
+                if (editor.current === current) current.focus();
+              });
+              return null;
+            }}
+          />
+        )
       ) : null}
       {activeImageOperations !== null ? (
         <ImageOperations
@@ -5445,18 +10468,21 @@ export function AppShell({
           }
           onClose={() => {
             setImageOperations(null);
-            editor.current?.focus();
+            window.requestAnimationFrame(() => editor.current?.focus());
           }}
-          onApply={(alt, source) => {
+          onApply={(alt, source, scope, presentation) => {
             if (
               editor.current?.editImage(
                 activeImageOperations.target,
                 alt,
                 source,
+                scope,
+                presentation,
               )
             ) {
               setImageOperations(null);
               setNotice("已修改图片引用，可撤销。");
+              window.requestAnimationFrame(() => editor.current?.focus());
             } else
               setNotice(
                 "图片地址或描述无效，或源码已变化；请重新打开图片操作。",
@@ -5515,6 +10541,29 @@ export function AppShell({
             字符
           </span>
         ) : null}
+        {folderWorkspace !== null ? (
+          <button
+            type="button"
+            className="statusbar-workspace"
+            aria-controls="workspace-files"
+            aria-pressed={!workspaceFilesHidden}
+            title={`${workspaceFilesAction}（${formatShortcut(settings.shortcuts.toggleWorkspaceFiles)}）`}
+            onClick={toggleWorkspaceFiles}
+          >
+            工作区文件
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="statusbar-location"
+          data-shortcut-action="jumpToLine"
+          aria-haspopup="dialog"
+          title={formatShortcut(settings.shortcuts.jumpToLine)}
+          disabled={busy || !recoveryReady}
+          onClick={showLineJump}
+        >
+          跳转到行
+        </button>
       </footer>
     </main>
   );

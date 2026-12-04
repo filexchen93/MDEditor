@@ -18,9 +18,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@mdeditor/code-syntax": "workspace:*",
     "css-tree": "3.2.1",
     "dompurify": "3.4.14",
-    "marked": "16.4.2"
+    "marked": "16.4.2",
+    "yaml": "2.9.0"
   },
   "devDependencies": {
     "@types/css-tree": "3.2.0"

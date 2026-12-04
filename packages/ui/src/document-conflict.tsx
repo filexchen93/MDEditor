@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { compareDocumentText } from "./document-diff.js";
+import { compareDocumentText, type DocumentDiffHunk } from "./document-diff.js";
 
 export function DocumentConflict({
   name,
@@ -8,6 +8,9 @@ export function DocumentConflict({
   loading,
   busy,
   error,
+  readOnly,
+  onApplyHunk,
+  onSaveMerge,
   onRefresh,
   onReload,
   onSaveCopy,
@@ -19,6 +22,12 @@ export function DocumentConflict({
   readonly loading: boolean;
   readonly busy: boolean;
   readonly error: string | null;
+  readonly readOnly: boolean;
+  readonly onApplyHunk: (
+    hunk: DocumentDiffHunk,
+    expectedCurrent: string,
+  ) => void;
+  readonly onSaveMerge: () => void;
   readonly onRefresh: () => void;
   readonly onReload: () => void;
   readonly onSaveCopy: () => void;
@@ -69,7 +78,7 @@ export function DocumentConflict({
           <p>
             {diff.identical
               ? "当前编辑与磁盘内容相同，但磁盘记录已变化。"
-              : "− 当前编辑中的内容；+ 磁盘中的内容。重新载入前可先另存当前编辑。"}
+              : "− 当前编辑中的内容；+ 磁盘中的内容。可逐段采用磁盘内容，其余部分保留当前编辑。"}
           </p>
           {diff.simplified || diff.truncated ? (
             <p>
@@ -101,6 +110,39 @@ export function DocumentConflict({
               </div>
             ))}
           </div>
+          {diff.hunks.length > 0 ? (
+            <ul className="document-diff-hunks" aria-label="逐段合并">
+              {diff.hunks.map((hunk, index) => (
+                <li key={`${hunk.from}:${hunk.to}`}>
+                  <span>
+                    差异 {index + 1}：当前第 {hunk.currentLine} 行，磁盘第{" "}
+                    {hunk.diskLine} 行
+                  </span>
+                  <button
+                    type="button"
+                    disabled={readOnly || loading || busy}
+                    onClick={() => onApplyHunk(hunk, current)}
+                  >
+                    采用磁盘片段 {index + 1}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {!diff.simplified && !diff.truncated ? (
+            <div className="document-conflict-merge">
+              <p>
+                采用片段只修改当前编辑，可撤销。保存合并结果会用当前全文替换已比较的磁盘版本；未采用的差异保留当前内容。
+              </p>
+              <button
+                type="button"
+                disabled={readOnly || loading || busy || disk === null}
+                onClick={onSaveMerge}
+              >
+                保存合并结果
+              </button>
+            </div>
+          ) : null}
         </section>
       ) : null}
       <p className="document-conflict-help">

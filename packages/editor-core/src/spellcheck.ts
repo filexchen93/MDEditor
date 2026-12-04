@@ -1,4 +1,5 @@
-import { syntaxTree } from "@codemirror/language";
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import type { Tree } from "@lezer/common";
 import { EditorState, StateEffect, type Extension } from "@codemirror/state";
 import {
   Decoration,
@@ -12,6 +13,7 @@ import {
 } from "@codemirror/view";
 import type NSpell from "nspell";
 import { normalizeCustomWord } from "./custom-dictionary.js";
+import { syntaxTreeAt } from "./syntax-context.js";
 
 export type SpellcheckLanguage = "en-US" | "en-GB";
 
@@ -51,6 +53,7 @@ const ignoredSyntaxNodes = new Set([
   "CodeMark",
   "CodeText",
   "Comment",
+  "CommentBlock",
   "Entity",
   "Escape",
   "FencedCode",
@@ -74,11 +77,8 @@ function shouldSkipWord(word: string): boolean {
   return /[A-Z]/u.test(lettersOnly.slice(1));
 }
 
-function hasIgnoredSyntaxAncestor(
-  state: EditorState,
-  position: number,
-): boolean {
-  let node = syntaxTree(state).resolveInner(position, 1);
+function hasIgnoredSyntaxAncestor(tree: Tree, position: number): boolean {
+  let node = tree.resolve(position, 1);
   for (;;) {
     if (ignoredSyntaxNodes.has(node.name)) return true;
     if (node.parent === null) return false;
@@ -131,6 +131,10 @@ export function collectSpellcheckWords(
 ): SpellcheckWord[] {
   const words: SpellcheckWord[] = [];
   for (const range of ranges) {
+    // Unknown syntax must not turn code or HTML into spelling candidates.
+    // Reuse completed work without spending another parsing budget.
+    if (!syntaxTreeAvailable(state, range.to)) continue;
+    const tree = syntaxTreeAt(state, range.to);
     const source = state.sliceDoc(range.from, range.to);
     wordPattern.lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -142,7 +146,7 @@ export function collectSpellcheckWords(
         shouldSkipWord(word) ||
         hasWordCharacterAt(state, from - 1) ||
         hasWordCharacterAt(state, to) ||
-        hasIgnoredSyntaxAncestor(state, from) ||
+        hasIgnoredSyntaxAncestor(tree, from) ||
         isLikelyPathOrAddress(state, from, to)
       ) {
         continue;
@@ -348,6 +352,7 @@ export function createSpellcheckExtension(
           this.checker !== null &&
           (update.docChanged ||
             update.viewportChanged ||
+            syntaxTree(update.startState) !== syntaxTree(update.state) ||
             update.transactions.some((transaction) =>
               transaction.effects.some((effect) =>
                 effect.is(refreshSpellcheck),

@@ -30,6 +30,17 @@ Run `pnpm run check` before opening a pull request. UI changes must also pass `p
 
 Commits should be focused and explain why the change is needed. Pull requests must describe user-visible effects, risks to source fidelity or file safety, tests performed, and follow-up work deliberately left out.
 
+For a built-app browser run, set `PLAYWRIGHT_BUILT_SERVER=1` before running
+`pnpm test:e2e` (optionally set `PLAYWRIGHT_PORT`). The test runner starts and
+closes its own strict localhost preview of `apps/desktop/dist`. An occupied port
+fails startup instead of silently reusing a different app. The existing default
+development server and caller-managed `PLAYWRIGHT_EXTERNAL_SERVER=1` modes remain
+available when built-server mode is unset.
+
+Run `pnpm run check` before a built-server browser run. Do not run another desktop
+build concurrently: the preview serves `apps/desktop/dist`, which those builds
+rewrite. Keep the tested output directory unchanged until the browser run ends.
+
 ## Specification fixtures
 
 Do not refresh official Markdown fixtures as a side effect of dependency installation. Run `pnpm fixtures:spec` deliberately, review changed source hashes and counts, and include the reason in the pull request.

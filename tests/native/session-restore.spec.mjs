@@ -65,7 +65,11 @@ describe("native saved session restore", () => {
             .then((bytes) => {
               if (bytes === null) return done(null);
               const snapshot = JSON.parse(
-                new TextDecoder().decode(new Uint8Array(bytes)),
+                new TextDecoder().decode(
+                  Uint8Array.from(window.atob(bytes), (character) =>
+                    character.charCodeAt(0),
+                  ),
+                ),
               );
               done(
                 snapshot.documents.find(

@@ -42,12 +42,12 @@ describe("progressive Markdown rendering", () => {
     ]);
     expect(blocks.map(({ codeBlock }) => codeBlock)).toEqual([
       { first: true, last: false },
-      { first: false, last: false },
-      { first: false, last: false },
-      { first: false, last: false },
+      { first: false, last: false, number: 1, digits: 1 },
+      { first: false, last: false, number: 2, digits: 1 },
+      { first: false, last: false, number: 3, digits: 1 },
       { first: false, last: true },
-      { first: true, last: false },
-      { first: false, last: true },
+      { first: true, last: false, number: 1, digits: 1 },
+      { first: false, last: true, number: 2, digits: 1 },
     ]);
     expect(
       specs
@@ -68,6 +68,39 @@ describe("progressive Markdown rendering", () => {
     expect(state.sliceDoc()).toBe(text);
   });
 
+  it("numbers a clipped fenced block from its opener and includes the last line of an unclosed fence", () => {
+    const text = [
+      "> ```js",
+      ...Array.from({ length: 12 }, (_, index) => `> line ${index + 1}`),
+      "> ```",
+      "",
+      "~~~",
+      "one",
+      "two",
+    ].join("\n");
+    const state = createSourceEditorState({ text, mode: "hybrid" });
+    const clipped = collectProgressiveDecorations(
+      state,
+      state.doc.line(11).from,
+      state.doc.length,
+    ).filter(({ kind }) => kind === "code-block-line");
+    expect(
+      clipped.map(({ from, codeBlock }) => [
+        state.doc.lineAt(from).number,
+        codeBlock?.number,
+        codeBlock?.digits,
+      ]),
+    ).toEqual([
+      [11, 10, 2],
+      [12, 11, 2],
+      [13, 12, 2],
+      [14, undefined, undefined],
+      [16, undefined, undefined],
+      [17, 1, 1],
+      [18, 2, 1],
+    ]);
+  });
+
   it("derives reversible previews only for supported inline and block HTML", () => {
     const text = [
       "按 <kbd>Ctrl</kbd> 与 <sub>2</sub>，再换行<br>。",
@@ -81,16 +114,19 @@ describe("progressive Markdown rendering", () => {
       '<div class="page-break"></div>',
     ].join("\n");
     const state = createSourceEditorState({ text, mode: "hybrid" });
-    const previews = collectProgressiveDecorations(state).filter(
-      ({ kind }) => kind === "html-preview",
-    );
+    const decorations = collectProgressiveDecorations(state);
+    const previews = decorations.filter(({ kind }) => kind === "html-preview");
 
     expect(previews.map(({ html }) => html?.source)).toEqual([
       "<kbd>Ctrl</kbd>",
-      "<sub>2</sub>",
       "<br>",
       "<details><summary>说明</summary>安全内容</details>",
     ]);
+    expect(
+      decorations
+        .filter(({ kind }) => kind === "subscript")
+        .map(({ from, to }) => state.sliceDoc(from, to)),
+    ).toEqual(["<sub>2</sub>"]);
     expect(state.sliceDoc()).toBe(text);
   });
 

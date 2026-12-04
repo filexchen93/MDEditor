@@ -1,8 +1,7 @@
-/* global describe, it, window */
+/* global describe, it, window, document, KeyboardEvent */
 
 import assert from "node:assert/strict";
 import { browser, $ } from "@wdio/globals";
-import { Key } from "webdriverio";
 import { restartRecoverySource } from "./restart-fixture.mjs";
 
 async function recoveryText() {
@@ -15,7 +14,11 @@ async function recoveryText() {
           return;
         }
         const snapshot = JSON.parse(
-          new TextDecoder().decode(new Uint8Array(bytes)),
+          new TextDecoder().decode(
+            Uint8Array.from(window.atob(bytes), (character) =>
+              character.charCodeAt(0),
+            ),
+          ),
         );
         done(
           snapshot.documents.find(
@@ -33,11 +36,38 @@ describe("native process-restart recovery seed", () => {
       '[role="textbox"][aria-label="Markdown 源码编辑器"]',
     );
     await editor.waitForDisplayed();
-    await editor.click();
-    await browser.keys([
-      process.platform === "darwin" ? Key.Command : Key.Ctrl,
-      "a",
-    ]);
+    await $('//button[normalize-space(.)="源码"]').click();
+    await browser.waitUntil(async () =>
+      browser.execute(
+        (element) =>
+          document.querySelector('[role="radio"][aria-checked="true"]')
+            ?.textContent === "源码" &&
+          !element.closest(".cm-editor")?.classList.contains("cm-md-hybrid"),
+        editor,
+      ),
+    );
+    await browser.execute(
+      (element, useMeta) => {
+        element.focus();
+        for (const type of ["keydown", "keyup"]) {
+          const event = new KeyboardEvent(type, {
+            key: "a",
+            code: "KeyA",
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: !useMeta,
+            metaKey: useMeta,
+          });
+          Object.defineProperties(event, {
+            keyCode: { value: 65 },
+            which: { value: 65 },
+          });
+          element.dispatchEvent(event);
+        }
+      },
+      editor,
+      process.platform === "darwin",
+    );
     await editor.addValue(restartRecoverySource);
     await browser.waitUntil(
       async () => (await recoveryText()) === restartRecoverySource,

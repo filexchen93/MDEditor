@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs,
     fs::OpenOptions,
     io,
@@ -86,7 +87,7 @@ pub(crate) struct WorkspaceImageReferenceUpdate {
     pub(crate) to_target: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceImageMovePreview {
     pub(crate) updates: Vec<WorkspaceImageReferenceUpdate>,
@@ -501,11 +502,11 @@ pub(crate) fn resolve_workspace_file(root: &Path, relative: &str) -> Result<Path
     Ok(canonical)
 }
 
-fn resolve_workspace_link_target(
+fn workspace_link_relative_path(
     root: &Path,
     source_relative_path: &str,
     target: &str,
-) -> Result<(PathBuf, String, Option<String>), String> {
+) -> Result<(String, Option<String>), String> {
     let _ = resolve_workspace_file(root, source_relative_path)?;
     if target.is_empty()
         || target.starts_with('/')
@@ -544,20 +545,54 @@ fn resolve_workspace_link_target(
             }
         }
     }
-    let relative_path = parts.join("/");
+    Ok((parts.join("/"), fragment))
+}
+
+fn resolve_workspace_link_target(
+    root: &Path,
+    source_relative_path: &str,
+    target: &str,
+) -> Result<(PathBuf, String, Option<String>), String> {
+    let (relative_path, fragment) =
+        workspace_link_relative_path(root, source_relative_path, target)?;
     let path = resolve_workspace_file(root, &relative_path)?;
     Ok((path, relative_path, fragment))
+}
+
+pub(crate) enum WorkspaceDocumentLink {
+    Existing {
+        path: PathBuf,
+        relative_path: String,
+        fragment: Option<String>,
+    },
+    Missing {
+        relative_path: String,
+    },
 }
 
 pub(crate) fn resolve_workspace_document_link(
     root: &Path,
     source_relative_path: &str,
     target: &str,
-) -> Result<(PathBuf, String, Option<String>), String> {
-    let (path, relative_path, fragment) =
-        resolve_workspace_link_target(root, source_relative_path, target)?;
-    validate_workspace_document(&path)?;
-    Ok((path, relative_path, fragment))
+) -> Result<WorkspaceDocumentLink, String> {
+    let (relative_path, fragment) =
+        workspace_link_relative_path(root, source_relative_path, target)?;
+    match resolve_workspace_file(root, &relative_path) {
+        Ok(path) => {
+            validate_workspace_document(&path)?;
+            Ok(WorkspaceDocumentLink::Existing {
+                path,
+                relative_path,
+                fragment,
+            })
+        }
+        Err(error) => match resolve_workspace_destination(root, &relative_path) {
+            Ok(path) if is_markdown_path(&path) => {
+                Ok(WorkspaceDocumentLink::Missing { relative_path })
+            }
+            _ => Err(error),
+        },
+    }
 }
 
 pub(crate) fn resolve_workspace_image_link(
@@ -594,7 +629,11 @@ pub(crate) fn resolve_workspace_image_link(
     Ok((path, mime))
 }
 
-fn markdown_inline_targets(line: &str, images_only: bool) -> Vec<MarkdownInlineTarget> {
+fn markdown_inline_targets(
+    line: &str,
+    images_only: bool,
+    html_comment: &mut bool,
+) -> Vec<MarkdownInlineTarget> {
     let bytes = line.as_bytes();
     let mut code_spans = Vec::new();
     let mut code_cursor = 0;
@@ -720,15 +759,30 @@ fn markdown_inline_targets(line: &str, images_only: bool) -> Vec<MarkdownInlineT
         }
         cursor = target_end.saturating_add(1);
     }
+    let (html_images, html_tags) = crate::html_image::scan(line, &code_spans, html_comment);
+    targets.retain(|target| {
+        !html_tags
+            .iter()
+            .any(|(start, end)| target.start >= *start && target.start < *end)
+    });
+    for (start, end, target) in html_images {
+        if !code_spans
+            .iter()
+            .any(|(from, to)| start >= *from && start < *to)
+        {
+            targets.push(MarkdownInlineTarget { start, end, target });
+        }
+    }
+    targets.sort_by_key(|target| target.start);
     targets
 }
 
-fn markdown_image_targets(line: &str) -> Vec<MarkdownInlineTarget> {
-    markdown_inline_targets(line, true)
+fn markdown_image_targets(line: &str, html_comment: &mut bool) -> Vec<MarkdownInlineTarget> {
+    markdown_inline_targets(line, true, html_comment)
 }
 
-fn markdown_link_targets(line: &str) -> Vec<MarkdownInlineTarget> {
-    markdown_inline_targets(line, false)
+fn markdown_link_targets(line: &str, html_comment: &mut bool) -> Vec<MarkdownInlineTarget> {
+    markdown_inline_targets(line, false, html_comment)
 }
 
 fn fence_marker(line: &str) -> Option<(u8, usize)> {
@@ -770,8 +824,9 @@ pub(crate) fn inspect_workspace_images(root: &Path) -> Result<WorkspaceImageInsp
             continue;
         };
         let mut fence: Option<(u8, usize)> = None;
+        let mut html_comment = false;
         for (line_index, line) in text.lines().enumerate() {
-            if let Some((marker, length)) = fence_marker(line) {
+            if let Some((marker, length)) = fence_marker(line).filter(|_| !html_comment) {
                 if fence.is_some_and(|(open_marker, open_length)| {
                     marker == open_marker && length >= open_length
                 }) {
@@ -781,10 +836,12 @@ pub(crate) fn inspect_workspace_images(root: &Path) -> Result<WorkspaceImageInsp
                 }
                 continue;
             }
-            if fence.is_some() || line.starts_with("    ") || line.starts_with('\t') {
+            if fence.is_some()
+                || (!html_comment && (line.starts_with("    ") || line.starts_with('\t')))
+            {
                 continue;
             }
-            for image_target in markdown_image_targets(line) {
+            for image_target in markdown_image_targets(line, &mut html_comment) {
                 let MarkdownInlineTarget {
                     start: column_bytes,
                     target,
@@ -830,6 +887,7 @@ struct WorkspaceImageDocumentRewrite {
     fingerprint: String,
     rewritten: Vec<u8>,
     updates: Vec<WorkspaceImageReferenceUpdate>,
+    changes: Vec<WorkspaceSourceChange>,
 }
 
 fn workspace_image_relocation_paths(
@@ -875,14 +933,32 @@ fn collect_workspace_image_rewrites(
         let metadata =
             fs::metadata(&path).map_err(|error| format!("读取图片引用文档元数据失败：{error}"))?;
         if metadata.len() > MAX_WORKSPACE_SEARCH_BYTES {
+            if destination.is_some() {
+                return Err(format!(
+                    "文档“{}”超过图片引用扫描上限，无法安全改写",
+                    entry.relative_path
+                ));
+            }
             continue;
         }
         let (original, fingerprint) =
             read_document(&path).map_err(|error| format!("读取图片引用文档失败：{error}"))?;
         if original.contains(&0) {
+            if destination.is_some() {
+                return Err(format!(
+                    "文档“{}”含有 NUL 字节，无法安全改写",
+                    entry.relative_path
+                ));
+            }
             continue;
         }
         let Ok(text) = std::str::from_utf8(&original) else {
+            if destination.is_some() {
+                return Err(format!(
+                    "文档“{}”不是 UTF-8，无法安全改写",
+                    entry.relative_path
+                ));
+            }
             continue;
         };
         let to_target = destination
@@ -890,6 +966,7 @@ fn collect_workspace_image_rewrites(
             .transpose()?
             .unwrap_or_default();
         let mut fence: Option<(u8, usize)> = None;
+        let mut html_comment = false;
         let mut byte_offset = 0_usize;
         let mut edits = Vec::new();
         let mut updates = Vec::new();
@@ -899,7 +976,7 @@ fn collect_workspace_image_rewrites(
                 .unwrap_or(raw_line)
                 .strip_suffix('\r')
                 .unwrap_or_else(|| raw_line.strip_suffix('\n').unwrap_or(raw_line));
-            if let Some((marker, length)) = fence_marker(line) {
+            if let Some((marker, length)) = fence_marker(line).filter(|_| !html_comment) {
                 if fence.is_some_and(|(open_marker, open_length)| {
                     marker == open_marker && length >= open_length
                 }) {
@@ -910,8 +987,10 @@ fn collect_workspace_image_rewrites(
                 byte_offset += raw_line.len();
                 continue;
             }
-            if fence.is_none() && !line.starts_with("    ") && !line.starts_with('\t') {
-                for image_target in markdown_image_targets(line) {
+            if fence.is_none()
+                && (html_comment || (!line.starts_with("    ") && !line.starts_with('\t')))
+            {
+                for image_target in markdown_image_targets(line, &mut html_comment) {
                     let Ok((resolved, _, fragment)) = resolve_workspace_link_target(
                         root,
                         &entry.relative_path,
@@ -929,6 +1008,7 @@ fn collect_workspace_image_rewrites(
                     edits.push((
                         byte_offset + image_target.start,
                         byte_offset + image_target.end,
+                        to_target.clone(),
                     ));
                     updates.push(WorkspaceImageReferenceUpdate {
                         document_relative_path: entry.relative_path.clone(),
@@ -945,9 +1025,10 @@ fn collect_workspace_image_rewrites(
             continue;
         }
         let mut rewritten = original.clone();
+        let changes = source_changes_for_byte_edits(text, &edits);
         if destination.is_some() {
-            for (start, end) in edits.into_iter().rev() {
-                rewritten.splice(start..end, to_target.bytes());
+            for (start, end, replacement) in edits.into_iter().rev() {
+                rewritten.splice(start..end, replacement.bytes());
             }
         }
         documents.push(WorkspaceImageDocumentRewrite {
@@ -957,6 +1038,7 @@ fn collect_workspace_image_rewrites(
             fingerprint,
             rewritten,
             updates,
+            changes,
         });
     }
     Ok((documents, false))
@@ -1004,82 +1086,81 @@ pub(crate) fn inspect_workspace_image_references(
     })
 }
 
-pub(crate) fn move_workspace_image_and_rewrite<F>(
-    root: &Path,
-    source_relative: &str,
-    destination_relative: &str,
-    mut is_document_open: F,
-) -> Result<Vec<String>, String>
-where
-    F: FnMut(&Path) -> bool,
-{
-    let (source, destination) =
-        workspace_image_relocation_paths(root, source_relative, destination_relative)?;
-    let (documents, truncated) =
-        collect_workspace_image_rewrites(root, &source, Some(&destination))?;
-    if truncated {
-        return Err(format!(
-            "图片引用超过安全上限（{MAX_WORKSPACE_IMAGE_ISSUES}），不会移动或部分改写"
-        ));
-    }
-    if let Some(document) = documents
-        .iter()
-        .find(|document| is_document_open(&document.path))
-    {
-        return Err(format!(
-            "引用文档“{}”仍在标签页中打开；请先关闭后再移动图片",
-            document.relative_path
-        ));
-    }
-    fs::rename(&source, &destination).map_err(|error| format!("移动图片失败：{error}"))?;
-    let mut saved = Vec::new();
-    for (index, document) in documents.iter().enumerate() {
-        match atomic_save(
-            &document.path,
-            &document.rewritten,
-            Some(&document.fingerprint),
-        ) {
-            Ok(fingerprint) => saved.push((index, fingerprint)),
-            Err(error) => {
-                let mut rollback_errors = Vec::new();
-                for (saved_index, saved_fingerprint) in saved.into_iter().rev() {
-                    let saved_document = &documents[saved_index];
-                    if let Err(rollback_error) = atomic_save(
-                        &saved_document.path,
-                        &saved_document.original,
-                        Some(&saved_fingerprint),
-                    ) {
-                        rollback_errors.push(format!(
-                            "{}：{}",
-                            saved_document.relative_path, rollback_error
-                        ));
-                    }
-                }
-                if let Err(rollback_error) = fs::rename(&destination, &source) {
-                    rollback_errors.push(format!("恢复原图片路径失败：{rollback_error}"));
-                }
-                if rollback_errors.is_empty() {
-                    return Err(format!("更新图片引用失败，移动已回滚：{error}"));
-                }
-                return Err(format!(
-                    "更新图片引用失败且回滚不完整：{error}；{}",
-                    rollback_errors.join("；")
-                ));
-            }
-        }
-    }
-    Ok(documents
-        .into_iter()
-        .map(|document| document.relative_path)
-        .collect())
+#[derive(Debug)]
+pub(crate) struct ImageLinkResult {
+    pub changed_documents: Vec<String>,
+    pub open_updates: Vec<OpenDocumentLinkUpdate>,
 }
 
-pub(crate) fn copy_workspace_image_and_rewrite<F>(
+fn validate_open_image_documents<F>(
+    documents: &[WorkspaceImageDocumentRewrite],
+    open_fingerprints: &HashMap<PathBuf, String>,
+    mut is_document_open: F,
+) -> Result<Vec<bool>, String>
+where
+    F: FnMut(&Path) -> bool,
+{
+    documents
+        .iter()
+        .map(|document| {
+            let open = is_document_open(&document.path);
+            if open && open_fingerprints.get(&document.path) != Some(&document.fingerprint) {
+                return Err(format!(
+                    "引用文档“{}”的打开快照未获批准或已变化；请先保存并处理冲突后重试",
+                    document.relative_path
+                ));
+            }
+            Ok(open)
+        })
+        .collect()
+}
+
+fn image_link_result(
+    documents: Vec<WorkspaceImageDocumentRewrite>,
+    saved: Vec<(usize, String)>,
+    open: Vec<bool>,
+) -> ImageLinkResult {
+    let changed_documents = documents
+        .iter()
+        .map(|document| document.relative_path.clone())
+        .collect();
+    let open_updates = documents
+        .into_iter()
+        .zip(saved)
+        .zip(open)
+        .filter_map(|((document, (_, fingerprint)), open)| {
+            open.then(|| {
+                let path = document.path.to_string_lossy().into_owned();
+                OpenDocumentLinkUpdate {
+                    original_path: path.clone(),
+                    path,
+                    disk_fingerprint: fingerprint,
+                    changes: document.changes,
+                }
+            })
+        })
+        .collect();
+    ImageLinkResult {
+        changed_documents,
+        open_updates,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ImageFileAction {
+    Move,
+    Copy,
+}
+
+fn relocate_workspace_image_with_open_links<F>(
     root: &Path,
     source_relative: &str,
     destination_relative: &str,
-    mut is_document_open: F,
-) -> Result<Vec<String>, String>
+    expected: &WorkspaceImageMovePreview,
+    open_fingerprints: &HashMap<PathBuf, String>,
+    is_document_open: F,
+    action: ImageFileAction,
+) -> Result<ImageLinkResult, String>
 where
     F: FnMut(&Path) -> bool,
 {
@@ -1087,21 +1168,28 @@ where
         workspace_image_relocation_paths(root, source_relative, destination_relative)?;
     let (documents, truncated) =
         collect_workspace_image_rewrites(root, &source, Some(&destination))?;
-    if truncated {
-        return Err(format!(
-            "图片引用超过安全上限（{MAX_WORKSPACE_IMAGE_ISSUES}），不会复制或部分改写"
-        ));
+    let preview = WorkspaceImageMovePreview {
+        updates: documents
+            .iter()
+            .flat_map(|document| document.updates.clone())
+            .collect(),
+        truncated,
+    };
+    if truncated || &preview != expected {
+        return Err("图片引用计划已经变化或超过安全上限；请重新预览并确认".to_owned());
     }
-    if let Some(document) = documents
-        .iter()
-        .find(|document| is_document_open(&document.path))
-    {
-        return Err(format!(
-            "引用文档“{}”仍在标签页中打开；请先关闭后再复制图片并切换引用",
-            document.relative_path
-        ));
-    }
-    copy_file_exclusive(&source, &destination)?;
+    let open = validate_open_image_documents(&documents, open_fingerprints, is_document_open)?;
+    let verb = match action {
+        ImageFileAction::Move => {
+            move_file_exclusive(&source, &destination)
+                .map_err(|error| format!("移动图片失败：{error}"))?;
+            "移动"
+        }
+        ImageFileAction::Copy => {
+            copy_file_exclusive(&source, &destination)?;
+            "复制"
+        }
+    };
     let mut saved = Vec::new();
     for (index, document) in documents.iter().enumerate() {
         match atomic_save(
@@ -1120,16 +1208,20 @@ where
                         Some(&saved_fingerprint),
                     ) {
                         rollback_errors.push(format!(
-                            "{}：{}",
+                            "{}?{}",
                             saved_document.relative_path, rollback_error
                         ));
                     }
                 }
-                if let Err(rollback_error) = fs::remove_file(&destination) {
-                    rollback_errors.push(format!("删除新图片副本失败：{rollback_error}"));
+                let rollback = match action {
+                    ImageFileAction::Move => move_file_exclusive(&destination, &source),
+                    ImageFileAction::Copy => fs::remove_file(&destination),
+                };
+                if let Err(rollback_error) = rollback {
+                    rollback_errors.push(format!("恢复图片文件失败：{rollback_error}"));
                 }
                 if rollback_errors.is_empty() {
-                    return Err(format!("更新图片引用失败，复制已回滚：{error}"));
+                    return Err(format!("更新图片引用失败，{verb}已回滚：{error}"));
                 }
                 return Err(format!(
                     "更新图片引用失败且回滚不完整：{error}；{}",
@@ -1138,10 +1230,95 @@ where
             }
         }
     }
-    Ok(documents
-        .into_iter()
-        .map(|document| document.relative_path)
-        .collect())
+    Ok(image_link_result(documents, saved, open))
+}
+
+pub(crate) fn move_workspace_image_with_open_links<F>(
+    root: &Path,
+    source_relative: &str,
+    destination_relative: &str,
+    expected: &WorkspaceImageMovePreview,
+    open_fingerprints: &HashMap<PathBuf, String>,
+    is_document_open: F,
+) -> Result<ImageLinkResult, String>
+where
+    F: FnMut(&Path) -> bool,
+{
+    relocate_workspace_image_with_open_links(
+        root,
+        source_relative,
+        destination_relative,
+        expected,
+        open_fingerprints,
+        is_document_open,
+        ImageFileAction::Move,
+    )
+}
+
+pub(crate) fn copy_workspace_image_with_open_links<F>(
+    root: &Path,
+    source_relative: &str,
+    destination_relative: &str,
+    expected: &WorkspaceImageMovePreview,
+    open_fingerprints: &HashMap<PathBuf, String>,
+    is_document_open: F,
+) -> Result<ImageLinkResult, String>
+where
+    F: FnMut(&Path) -> bool,
+{
+    relocate_workspace_image_with_open_links(
+        root,
+        source_relative,
+        destination_relative,
+        expected,
+        open_fingerprints,
+        is_document_open,
+        ImageFileAction::Copy,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn move_workspace_image_and_rewrite<F>(
+    root: &Path,
+    source: &str,
+    destination: &str,
+    is_open: F,
+) -> Result<Vec<String>, String>
+where
+    F: FnMut(&Path) -> bool,
+{
+    let preview = preview_workspace_image_move(root, source, destination)?;
+    move_workspace_image_with_open_links(
+        root,
+        source,
+        destination,
+        &preview,
+        &HashMap::new(),
+        is_open,
+    )
+    .map(|result| result.changed_documents)
+}
+
+#[cfg(test)]
+pub(crate) fn copy_workspace_image_and_rewrite<F>(
+    root: &Path,
+    source: &str,
+    destination: &str,
+    is_open: F,
+) -> Result<Vec<String>, String>
+where
+    F: FnMut(&Path) -> bool,
+{
+    let preview = preview_workspace_image_move(root, source, destination)?;
+    copy_workspace_image_with_open_links(
+        root,
+        source,
+        destination,
+        &preview,
+        &HashMap::new(),
+        is_open,
+    )
+    .map(|result| result.changed_documents)
 }
 
 #[derive(Debug)]
@@ -1252,6 +1429,7 @@ fn collect_workspace_image_consolidation_plan(
         let text = std::str::from_utf8(&original)
             .map_err(|_| format!("图片归拢文档“{}”不是有效的 UTF-8", entry.relative_path))?;
         let mut fence: Option<(u8, usize)> = None;
+        let mut html_comment = false;
         let mut byte_offset = 0_usize;
         let mut occurrences = Vec::new();
         for (line_index, raw_line) in text.split_inclusive('\n').enumerate() {
@@ -1259,7 +1437,7 @@ fn collect_workspace_image_consolidation_plan(
             let line = without_newline
                 .strip_suffix('\r')
                 .unwrap_or(without_newline);
-            if let Some((marker, length)) = fence_marker(line) {
+            if let Some((marker, length)) = fence_marker(line).filter(|_| !html_comment) {
                 if fence.is_some_and(|(open_marker, open_length)| {
                     marker == open_marker && length >= open_length
                 }) {
@@ -1270,8 +1448,10 @@ fn collect_workspace_image_consolidation_plan(
                 byte_offset += raw_line.len();
                 continue;
             }
-            if fence.is_none() && !line.starts_with("    ") && !line.starts_with('\t') {
-                for target in markdown_image_targets(line) {
+            if fence.is_none()
+                && (html_comment || (!line.starts_with("    ") && !line.starts_with('\t')))
+            {
+                for target in markdown_image_targets(line, &mut html_comment) {
                     let Ok((resolved, _, fragment)) =
                         resolve_workspace_link_target(root, &entry.relative_path, &target.target)
                     else {
@@ -1362,6 +1542,8 @@ fn collect_workspace_image_consolidation_plan(
         if edits.is_empty() {
             continue;
         }
+        let text = std::str::from_utf8(&original).map_err(|error| error.to_string())?;
+        let changes = source_changes_for_byte_edits(text, &edits);
         let mut rewritten = original.clone();
         for (start, end, replacement) in edits.into_iter().rev() {
             rewritten.splice(start..end, replacement.bytes());
@@ -1373,6 +1555,7 @@ fn collect_workspace_image_consolidation_plan(
             fingerprint,
             rewritten,
             updates: document_updates,
+            changes,
         });
     }
     let preview_copies = copies
@@ -1405,12 +1588,13 @@ pub(crate) fn preview_workspace_image_consolidation(
     Ok(collect_workspace_image_consolidation_plan(root, destination_relative)?.preview)
 }
 
-pub(crate) fn consolidate_workspace_images<F>(
+pub(crate) fn consolidate_workspace_images_with_open_links<F>(
     root: &Path,
     destination_relative: &str,
     expected: &WorkspaceImageConsolidationPreview,
-    mut is_document_open: F,
-) -> Result<Vec<String>, String>
+    open_fingerprints: &HashMap<PathBuf, String>,
+    is_document_open: F,
+) -> Result<ImageLinkResult, String>
 where
     F: FnMut(&Path) -> bool,
 {
@@ -1418,16 +1602,7 @@ where
     if plan.preview.truncated || &plan.preview != expected {
         return Err("图片归拢计划已经变化；请重新预览并确认".to_owned());
     }
-    if let Some(document) = plan
-        .documents
-        .iter()
-        .find(|document| is_document_open(&document.path))
-    {
-        return Err(format!(
-            "引用文档“{}”仍在标签页中打开；请先关闭后再归拢图片",
-            document.relative_path
-        ));
-    }
+    let open = validate_open_image_documents(&plan.documents, open_fingerprints, is_document_open)?;
     if plan.create_destination_directory {
         fs::create_dir(&plan.destination_directory)
             .map_err(|error| format!("创建图片归拢目标目录失败：{error}"))?;
@@ -1490,11 +1665,27 @@ where
             }
         }
     }
-    Ok(plan
-        .documents
-        .into_iter()
-        .map(|document| document.relative_path)
-        .collect())
+    Ok(image_link_result(plan.documents, saved, open))
+}
+
+#[cfg(test)]
+pub(crate) fn consolidate_workspace_images<F>(
+    root: &Path,
+    destination: &str,
+    expected: &WorkspaceImageConsolidationPreview,
+    is_open: F,
+) -> Result<Vec<String>, String>
+where
+    F: FnMut(&Path) -> bool,
+{
+    consolidate_workspace_images_with_open_links(
+        root,
+        destination,
+        expected,
+        &HashMap::new(),
+        is_open,
+    )
+    .map(|result| result.changed_documents)
 }
 
 #[derive(Debug)]
@@ -1505,6 +1696,64 @@ struct WorkspaceDocumentLinkRewrite {
     fingerprint: String,
     rewritten: Vec<u8>,
     updates: Vec<WorkspaceDocumentLinkUpdate>,
+    changes: Vec<WorkspaceSourceChange>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceSourceChange {
+    pub from: usize,
+    pub to: usize,
+    pub insert: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OpenDocumentLinkUpdate {
+    pub original_path: String,
+    pub path: String,
+    pub disk_fingerprint: String,
+    pub changes: Vec<WorkspaceSourceChange>,
+}
+
+#[derive(Debug)]
+pub(crate) struct DocumentLinkMoveResult {
+    pub source: PathBuf,
+    pub destination: PathBuf,
+    pub changed_documents: Vec<String>,
+    pub open_updates: Vec<OpenDocumentLinkUpdate>,
+}
+
+// CodeMirror positions count UTF-16 units, exclude the BOM and normalize CRLF.
+// Walk sorted edits once instead of rescanning the whole prefix for each link.
+fn source_changes_for_byte_edits(
+    text: &str,
+    edits: &[(usize, usize, String)],
+) -> Vec<WorkspaceSourceChange> {
+    let mut previous_byte = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    let mut previous_position = 0;
+    edits
+        .iter()
+        .map(|(start, end, replacement)| {
+            let from = previous_position
+                + text[previous_byte..*start]
+                    .replace("\r\n", "\n")
+                    .encode_utf16()
+                    .count();
+            let to = from
+                + text[*start..*end]
+                    .replace("\r\n", "\n")
+                    .encode_utf16()
+                    .count();
+            previous_byte = *end;
+            previous_position = to;
+            WorkspaceSourceChange {
+                from,
+                to,
+                insert: replacement.clone(),
+            }
+        })
+        .collect()
 }
 
 fn link_target_with_fragment(path: String, fragment: Option<String>) -> String {
@@ -1570,6 +1819,7 @@ fn collect_workspace_document_move_rewrites(
             )
         })?;
         let mut fence: Option<(u8, usize)> = None;
+        let mut html_comment = false;
         let mut byte_offset = 0_usize;
         let mut edits = Vec::new();
         let mut updates = Vec::new();
@@ -1578,7 +1828,7 @@ fn collect_workspace_document_move_rewrites(
             let line = without_newline
                 .strip_suffix('\r')
                 .unwrap_or(without_newline);
-            if let Some((marker, length)) = fence_marker(line) {
+            if let Some((marker, length)) = fence_marker(line).filter(|_| !html_comment) {
                 if fence.is_some_and(|(open_marker, open_length)| {
                     marker == open_marker && length >= open_length
                 }) {
@@ -1589,8 +1839,10 @@ fn collect_workspace_document_move_rewrites(
                 byte_offset += raw_line.len();
                 continue;
             }
-            if fence.is_none() && !line.starts_with("    ") && !line.starts_with('\t') {
-                for target in markdown_link_targets(line) {
+            if fence.is_none()
+                && (html_comment || (!line.starts_with("    ") && !line.starts_with('\t')))
+            {
+                for target in markdown_link_targets(line, &mut html_comment) {
                     if has_uri_scheme(&target.target) {
                         continue;
                     }
@@ -1648,6 +1900,7 @@ fn collect_workspace_document_move_rewrites(
         if edits.is_empty() {
             continue;
         }
+        let changes = source_changes_for_byte_edits(text, &edits);
         let mut rewritten = original.clone();
         for (start, end, replacement) in edits.into_iter().rev() {
             rewritten.splice(start..end, replacement.bytes());
@@ -1659,6 +1912,7 @@ fn collect_workspace_document_move_rewrites(
             fingerprint,
             rewritten,
             updates,
+            changes,
         });
     }
     Ok((documents, false))
@@ -1701,6 +1955,7 @@ pub(crate) fn preview_workspace_document_move(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn move_workspace_document_and_rewrite<F>(
     root: &Path,
     source_relative: &str,
@@ -1715,10 +1970,13 @@ where
         source_relative,
         destination_relative,
         false,
+        &HashMap::new(),
         is_document_open,
     )
+    .map(|result| (result.source, result.destination, result.changed_documents))
 }
 
+#[cfg(test)]
 pub(crate) fn rename_workspace_document_and_rewrite<F>(
     root: &Path,
     source_relative: &str,
@@ -1733,6 +1991,48 @@ where
         source_relative,
         destination_relative,
         true,
+        &HashMap::new(),
+        is_document_open,
+    )
+    .map(|result| (result.source, result.destination, result.changed_documents))
+}
+
+pub(crate) fn move_workspace_document_with_open_links<F>(
+    root: &Path,
+    source_relative: &str,
+    destination_relative: &str,
+    open_fingerprints: &HashMap<PathBuf, String>,
+    is_document_open: F,
+) -> Result<DocumentLinkMoveResult, String>
+where
+    F: FnMut(&Path) -> bool,
+{
+    move_workspace_document_and_rewrite_impl(
+        root,
+        source_relative,
+        destination_relative,
+        false,
+        open_fingerprints,
+        is_document_open,
+    )
+}
+
+pub(crate) fn rename_workspace_document_with_open_links<F>(
+    root: &Path,
+    source_relative: &str,
+    destination_relative: &str,
+    open_fingerprints: &HashMap<PathBuf, String>,
+    is_document_open: F,
+) -> Result<DocumentLinkMoveResult, String>
+where
+    F: FnMut(&Path) -> bool,
+{
+    move_workspace_document_and_rewrite_impl(
+        root,
+        source_relative,
+        destination_relative,
+        true,
+        open_fingerprints,
         is_document_open,
     )
 }
@@ -1742,8 +2042,9 @@ fn move_workspace_document_and_rewrite_impl<F>(
     source_relative: &str,
     destination_relative: &str,
     allow_open_source: bool,
+    open_fingerprints: &HashMap<PathBuf, String>,
     mut is_document_open: F,
-) -> Result<(PathBuf, PathBuf, Vec<String>), String>
+) -> Result<DocumentLinkMoveResult, String>
 where
     F: FnMut(&Path) -> bool,
 {
@@ -1759,15 +2060,17 @@ where
             "文档链接更新超过安全上限（{MAX_WORKSPACE_IMAGE_ISSUES}），不会移动或部分改写"
         ));
     }
-    if let Some(document) = documents
-        .iter()
-        .find(|document| is_document_open(&document.path))
-    {
-        return Err(format!(
-            "受影响文档“{}”仍在标签页中打开；请先关闭后再移动文档",
-            document.relative_path
-        ));
+    for document in &documents {
+        if is_document_open(&document.path)
+            && open_fingerprints.get(&document.path) != Some(&document.fingerprint)
+        {
+            return Err(format!(
+                "受影响文档“{}”仍在标签页中打开，或磁盘内容已变化；请先保存并重新检查",
+                document.relative_path
+            ));
+        }
     }
+    let mut unchanged_open_updates = Vec::new();
     for entry in enumerate_workspace(root, MAX_WORKSPACE_ENTRIES)? {
         if entry.kind != WorkspaceEntryKind::File || !is_markdown_path(Path::new(&entry.name)) {
             continue;
@@ -1777,10 +2080,25 @@ where
             && is_document_open(&path)
             && !(allow_open_source && path == source)
         {
-            return Err(format!(
-                "待移动范围内的文档“{}”仍在标签页中打开；请先关闭后再移动",
-                entry.relative_path
-            ));
+            let (_, fingerprint) =
+                read_document(&path).map_err(|error| format!("检查已打开文档失败：{error}"))?;
+            if open_fingerprints.get(&path) != Some(&fingerprint) {
+                return Err(format!(
+                    "待移动范围内的文档“{}”仍在标签页中打开，或磁盘内容已变化；请先保存并重新检查",
+                    entry.relative_path
+                ));
+            }
+            if !documents.iter().any(|document| document.path == path) {
+                unchanged_open_updates.push(OpenDocumentLinkUpdate {
+                    original_path: crate::display_path(&path),
+                    path: crate::display_path(
+                        &relocated_workspace_path(&path, &source, &destination)
+                            .expect("path inside source"),
+                    ),
+                    disk_fingerprint: fingerprint,
+                    changes: Vec::new(),
+                });
+            }
         }
     }
     move_document_entry_exclusive(&source, &destination)
@@ -1826,6 +2144,24 @@ where
             }
         }
     }
+    let mut open_updates: Vec<_> = saved
+        .iter()
+        .filter_map(|(index, fingerprint)| {
+            let document = &documents[*index];
+            open_fingerprints
+                .contains_key(&document.path)
+                .then(|| OpenDocumentLinkUpdate {
+                    original_path: crate::display_path(&document.path),
+                    path: crate::display_path(
+                        &relocated_workspace_path(&document.path, &source, &destination)
+                            .unwrap_or_else(|| document.path.clone()),
+                    ),
+                    disk_fingerprint: fingerprint.clone(),
+                    changes: document.changes.clone(),
+                })
+        })
+        .collect();
+    open_updates.extend(unchanged_open_updates);
     let changed_documents = documents
         .into_iter()
         .map(|document| {
@@ -1835,7 +2171,12 @@ where
                 })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok((source, destination, changed_documents))
+    Ok(DocumentLinkMoveResult {
+        source,
+        destination,
+        changed_documents,
+        open_updates,
+    })
 }
 
 pub(crate) fn resolve_workspace_entry(root: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -1885,6 +2226,13 @@ pub(crate) fn resolve_workspace_destination(
             "工作区目标目录深度必须在 1 到 {MAX_WORKSPACE_DEPTH} 之间"
         ));
     }
+    #[cfg(windows)]
+    if components
+        .iter()
+        .any(|part| part.to_string_lossy().contains(':'))
+    {
+        return Err("拒绝在 Windows 工作区目标路径中使用冒号".to_owned());
+    }
 
     let mut parent = root.to_path_buf();
     for component in &components[..components.len() - 1] {
@@ -1904,13 +2252,11 @@ pub(crate) fn resolve_workspace_destination(
         return Err("拒绝在授权工作区外创建条目".to_owned());
     }
     let destination = parent.join(&components[components.len() - 1]);
-    if destination
-        .try_exists()
-        .map_err(|error| format!("检查工作区目标失败：{error}"))?
-    {
-        return Err("工作区目标已存在，不会覆盖".to_owned());
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => Err("工作区目标已存在，不会覆盖".to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(destination),
+        Err(error) => Err(format!("检查工作区目标失败：{error}")),
     }
-    Ok(destination)
 }
 
 pub(crate) fn create_workspace_document(root: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -1918,18 +2264,19 @@ pub(crate) fn create_workspace_document(root: &Path, relative: &str) -> Result<P
     if !is_markdown_path(&destination) {
         return Err("新建文档必须使用 Markdown 扩展名".to_owned());
     }
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&destination)
-            .map_err(|error| format!("新建 Markdown 文档失败：{error}"))?;
-        file.write_all(&[])
-            .and_then(|()| file.sync_all())
-            .map_err(|error| format!("持久化新建 Markdown 文档失败：{error}"))?;
-        fs::canonicalize(&destination)
-            .map_err(|error| format!("解析新建 Markdown 文档失败：{error}"))
-    })();
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&destination)
+        .map_err(|error| format!("新建 Markdown 文档失败：{error}"))?;
+    let result = file
+        .sync_all()
+        .map_err(|error| format!("持久化新建 Markdown 文档失败：{error}"))
+        .and_then(|()| {
+            fs::canonicalize(&destination)
+                .map_err(|error| format!("解析新建 Markdown 文档失败：{error}"))
+        });
+    drop(file);
     if result.is_err() {
         let _ = fs::remove_file(&destination);
     }
@@ -2117,23 +2464,79 @@ fn image_name_parts(path: &Path) -> Result<(String, String), String> {
     Ok((stem.to_owned(), extension))
 }
 
-fn ensure_assets_directory(root: &Path) -> Result<(PathBuf, bool), String> {
-    let assets = root.join("assets");
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ImageAssetDirectory {
+    #[default]
+    WorkspaceAssets,
+    DocumentAssets,
+    DocumentStem,
+}
+
+fn is_redirected_image_directory(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Includes junctions and other reparse points, in addition to symlinks.
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn ensure_assets_directory(
+    root: &Path,
+    source_document: &Path,
+    directory: ImageAssetDirectory,
+) -> Result<(PathBuf, bool), String> {
+    let parent = source_document.parent().ok_or("文档缺少所在目录")?;
+    let assets = match directory {
+        ImageAssetDirectory::WorkspaceAssets => root.join("assets"),
+        ImageAssetDirectory::DocumentAssets => parent.join("assets"),
+        ImageAssetDirectory::DocumentStem => {
+            let stem = source_document
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .ok_or("文档文件名无效")?;
+            parent.join(format!("{stem}.assets"))
+        }
+    };
+    // Presets derive one directory from an already resolved document; no
+    // arbitrary user-provided filesystem path is accepted here.
+    if !assets.starts_with(root) {
+        return Err("图片导入目录超出授权范围".to_owned());
+    }
     let created = match fs::symlink_metadata(&assets) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err("工作区 assets 目录不能是符号链接".to_owned())
+        Ok(metadata) if is_redirected_image_directory(&metadata) => {
+            return Err("图片导入目录不能是符号链接".to_owned())
         }
         Ok(metadata) if !metadata.is_dir() => {
-            return Err("工作区 assets 路径已存在且不是文件夹".to_owned())
+            return Err("图片导入目录路径已存在且不是文件夹".to_owned())
         }
         Ok(_) => false,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&assets).map_err(|error| format!("创建 assets 目录失败：{error}"))?;
+            fs::create_dir(&assets).map_err(|error| format!("创建图片导入目录失败：{error}"))?;
             true
         }
-        Err(error) => return Err(format!("读取 assets 目录失败：{error}")),
+        Err(error) => return Err(format!("读取图片导入目录失败：{error}")),
     };
-    Ok((assets, created))
+    let canonical =
+        fs::canonicalize(&assets).map_err(|error| format!("解析图片导入目录失败：{error}"))?;
+    // Ordinary Windows directories may preserve a different filename case.
+    let same_directory = if cfg!(windows) {
+        canonical.to_string_lossy().to_lowercase() == assets.to_string_lossy().to_lowercase()
+    } else {
+        canonical == assets
+    };
+    if !same_directory {
+        if created {
+            let _ = fs::remove_dir(&assets);
+        }
+        return Err("图片导入目录不能重定向到其他位置".to_owned());
+    }
+    Ok((canonical, created))
 }
 
 fn image_bytes_match_extension(bytes: &[u8], extension: &str) -> bool {
@@ -2159,6 +2562,7 @@ pub(crate) fn import_workspace_image(
     root: &Path,
     source_relative_path: &str,
     selected: &Path,
+    directory: ImageAssetDirectory,
 ) -> Result<(String, String, String), String> {
     let source_document = resolve_workspace_file(root, source_relative_path)?;
     validate_workspace_document(&source_document)?;
@@ -2182,7 +2586,7 @@ pub(crate) fn import_workspace_image(
     if !image_bytes_match_extension(&header[..header_length], &extension) {
         return Err("所选图片内容与文件扩展名不匹配".to_owned());
     }
-    let (assets, created_assets) = ensure_assets_directory(root)?;
+    let (assets, created_assets) = ensure_assets_directory(root, &source_document, directory)?;
 
     let modified_before = selected_metadata.modified().ok();
     let result = (|| {
@@ -2233,10 +2637,10 @@ pub(crate) fn import_workspace_image(
                 let _ = fs::remove_file(&destination);
                 return Err(error);
             }
-            let relative_path = format!("assets/{file_name}");
+            let relative_path = relative_display_path(root, &destination)?;
             return Ok((relative_path, markdown_path, stem.to_owned()));
         }
-        Err("assets 目录中同名图片过多，无法分配安全文件名".to_owned())
+        Err("图片导入目录中同名图片过多，无法分配安全文件名".to_owned())
     })();
     if result.is_err() && created_assets {
         let _ = fs::remove_dir(&assets);
@@ -2249,6 +2653,7 @@ pub(crate) fn import_workspace_image_bytes(
     source_relative_path: &str,
     file_name: &str,
     bytes: &[u8],
+    directory: ImageAssetDirectory,
 ) -> Result<(String, String, String), String> {
     let source_document = resolve_workspace_file(root, source_relative_path)?;
     validate_workspace_document(&source_document)?;
@@ -2268,7 +2673,7 @@ pub(crate) fn import_workspace_image_bytes(
     if !image_bytes_match_extension(bytes, &extension) {
         return Err("图片内容与文件扩展名不匹配".to_owned());
     }
-    let (assets, created_assets) = ensure_assets_directory(root)?;
+    let (assets, created_assets) = ensure_assets_directory(root, &source_document, directory)?;
     let result = (|| {
         for suffix in 1..=10_000_u32 {
             let file_name = if suffix == 1 {
@@ -2298,12 +2703,12 @@ pub(crate) fn import_workspace_image_bytes(
                 return Err(error);
             }
             return Ok((
-                format!("assets/{file_name}"),
+                relative_display_path(root, &destination)?,
                 markdown_path,
                 stem.to_owned(),
             ));
         }
-        Err("assets 目录中同名图片过多，无法分配安全文件名".to_owned())
+        Err("图片导入目录中同名图片过多，无法分配安全文件名".to_owned())
     })();
     if result.is_err() && created_assets {
         let _ = fs::remove_dir(&assets);
@@ -2360,10 +2765,16 @@ mod tests {
         preview_workspace_image_consolidation, preview_workspace_image_move,
         resolve_workspace_destination, resolve_workspace_document_link, resolve_workspace_file,
         resolve_workspace_image_link, search_workspace, validate_workspace_document,
-        watch_workspace, WorkspaceEntryKind, WorkspaceSearchCompletion, WorkspaceSearchOptions,
-        MAX_WORKSPACE_IMAGE_PREVIEW_BYTES,
+        watch_workspace, ImageAssetDirectory, WorkspaceDocumentLink, WorkspaceEntryKind,
+        WorkspaceSearchCompletion, WorkspaceSearchOptions, MAX_WORKSPACE_IMAGE_PREVIEW_BYTES,
     };
-    use std::{fs, path::PathBuf, sync::atomic::AtomicBool, time::SystemTime};
+    use std::{
+        collections::HashMap,
+        fs,
+        path::{Path, PathBuf},
+        sync::atomic::AtomicBool,
+        time::SystemTime,
+    };
 
     fn test_directory(name: &str) -> PathBuf {
         let unique = SystemTime::now()
@@ -2436,13 +2847,20 @@ mod tests {
         fs::write(directory.join("image.png"), [1, 2, 3]).expect("write image");
         let root = fs::canonicalize(&directory).expect("canonical root");
 
-        let (_, relative, fragment) = resolve_workspace_document_link(
+        let WorkspaceDocumentLink::Existing {
+            relative_path,
+            fragment,
+            ..
+        } = resolve_workspace_document_link(
             &root,
             "docs/当前.md",
             "./子目录/说明%20文档.md#%E7%AB%A0%E8%8A%82",
         )
-        .expect("resolve local link");
-        assert_eq!(relative, "docs/子目录/说明 文档.md");
+        .expect("resolve local link")
+        else {
+            panic!("expected an existing linked document");
+        };
+        assert_eq!(relative_path, "docs/子目录/说明 文档.md");
         assert_eq!(fragment.as_deref(), Some("%E7%AB%A0%E8%8A%82"));
         assert!(
             resolve_workspace_document_link(&root, "docs/当前.md", "../../outside.md").is_err()
@@ -2451,6 +2869,54 @@ mod tests {
             resolve_workspace_document_link(&root, "docs/当前.md", "子目录%2F说明.md").is_err()
         );
         assert!(resolve_workspace_document_link(&root, "docs/当前.md", "../image.png").is_err());
+        fs::remove_dir_all(directory).expect("remove link fixture");
+    }
+
+    #[test]
+    fn offers_to_create_only_missing_markdown_files_inside_an_existing_workspace_directory() {
+        let directory = test_directory("missing-link");
+        fs::create_dir_all(directory.join("docs/目录.md")).expect("create nested directory");
+        fs::write(directory.join("docs/当前.md"), b"current").expect("write source");
+        let root = fs::canonicalize(&directory).expect("canonical root");
+        let target = "./新建%20%231.md#标题";
+        let relative = "docs/新建 #1.md";
+        assert!(matches!(
+            resolve_workspace_document_link(&root, "docs/当前.md", target),
+            Ok(WorkspaceDocumentLink::Missing { relative_path }) if relative_path == relative
+        ));
+        assert!(!directory.join(relative).exists());
+
+        for target in [
+            "../../outside.md",
+            "/absolute.md",
+            "未建目录/新文件.md",
+            "未建目录%2F新文件.md",
+            "目录.md",
+            "图片.png",
+            "新建.md?another=1",
+        ] {
+            assert!(
+                resolve_workspace_document_link(&root, "docs/当前.md", target).is_err(),
+                "{target}"
+            );
+        }
+        assert!(resolve_workspace_document_link(&root, "docs/不存在.md", target).is_err());
+        #[cfg(windows)]
+        assert!(
+            resolve_workspace_document_link(&root, "docs/当前.md", "当前.md%3A新建.md").is_err()
+        );
+
+        // Another writer can create the file between lookup and confirmation.
+        fs::write(directory.join(relative), b"existing contents").expect("create linked file");
+        assert!(create_workspace_document(&root, relative).is_err());
+        assert_eq!(
+            fs::read(directory.join(relative)).unwrap(),
+            b"existing contents"
+        );
+        assert!(matches!(
+            resolve_workspace_document_link(&root, "docs/当前.md", target),
+            Ok(WorkspaceDocumentLink::Existing { .. })
+        ));
         fs::remove_dir_all(directory).expect("remove link fixture");
     }
 
@@ -2466,10 +2932,20 @@ mod tests {
         fs::write(&selected, png).expect("write selected image");
         let root = fs::canonicalize(&directory).expect("canonical root");
 
-        let first = import_workspace_image(&root, "docs/中文/当前.md", &selected)
-            .expect("import first image");
-        let second = import_workspace_image(&root, "docs/中文/当前.md", &selected)
-            .expect("import colliding image");
+        let first = import_workspace_image(
+            &root,
+            "docs/中文/当前.md",
+            &selected,
+            ImageAssetDirectory::WorkspaceAssets,
+        )
+        .expect("import first image");
+        let second = import_workspace_image(
+            &root,
+            "docs/中文/当前.md",
+            &selected,
+            ImageAssetDirectory::WorkspaceAssets,
+        )
+        .expect("import colliding image");
 
         assert_eq!(first.0, "assets/封面 (终稿).png");
         assert_eq!(
@@ -2530,24 +3006,145 @@ mod tests {
         let root = fs::canonicalize(&directory).expect("canonical root");
         let png = b"\x89PNG\r\n\x1a\nclipboard";
 
-        let imported = import_workspace_image_bytes(&root, "docs/current.md", "粘贴 图.PNG", png)
-            .expect("import clipboard bytes");
+        let imported = import_workspace_image_bytes(
+            &root,
+            "docs/current.md",
+            "粘贴 图.PNG",
+            png,
+            ImageAssetDirectory::WorkspaceAssets,
+        )
+        .expect("import clipboard bytes");
         assert_eq!(imported.0, "assets/粘贴 图.png");
         assert_eq!(imported.1, "../assets/%E7%B2%98%E8%B4%B4%20%E5%9B%BE.png");
         assert_eq!(fs::read(root.join(&imported.0)).unwrap(), png);
-        assert!(
-            import_workspace_image_bytes(&root, "docs/current.md", "nested/image.png", png)
-                .is_err()
-        );
+        assert!(import_workspace_image_bytes(
+            &root,
+            "docs/current.md",
+            "nested/image.png",
+            png,
+            ImageAssetDirectory::WorkspaceAssets
+        )
+        .is_err());
         assert!(import_workspace_image_bytes(
             &root,
             "docs/current.md",
             "spoofed.png",
-            b"not a png"
+            b"not a png",
+            ImageAssetDirectory::WorkspaceAssets
         )
         .is_err());
 
         fs::remove_dir_all(directory).expect("remove clipboard fixture");
+    }
+
+    #[test]
+    fn imports_image_presets_beside_a_nested_document_without_overwriting() {
+        let directory = test_directory("image-directory-presets");
+        fs::create_dir_all(directory.join("docs/中文")).unwrap();
+        fs::write(directory.join("docs/中文/当前 文档.md"), b"current").unwrap();
+        let root = fs::canonicalize(&directory).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nfixture";
+        let source = "docs/中文/当前 文档.md";
+        let imported = import_workspace_image_bytes(
+            &root,
+            source,
+            "粘贴 图.png",
+            png,
+            ImageAssetDirectory::DocumentAssets,
+        )
+        .unwrap();
+        assert_eq!(imported.0, "docs/中文/assets/粘贴 图.png");
+        assert_eq!(imported.1, "assets/%E7%B2%98%E8%B4%B4%20%E5%9B%BE.png");
+        let stem = import_workspace_image(
+            &root,
+            source,
+            &root.join(&imported.0),
+            ImageAssetDirectory::DocumentStem,
+        )
+        .unwrap();
+        assert_eq!(stem.0, "docs/中文/当前 文档.assets/粘贴 图.png");
+        assert_eq!(
+            stem.1,
+            "%E5%BD%93%E5%89%8D%20%E6%96%87%E6%A1%A3.assets/%E7%B2%98%E8%B4%B4%20%E5%9B%BE.png"
+        );
+        let second = import_workspace_image_bytes(
+            &root,
+            source,
+            "粘贴 图.png",
+            png,
+            ImageAssetDirectory::DocumentStem,
+        )
+        .unwrap();
+        assert_eq!(second.0, "docs/中文/当前 文档.assets/粘贴 图-2.png");
+        for imported in [&imported, &stem, &second] {
+            assert_eq!(fs::read(root.join(&imported.0)).unwrap(), png);
+        }
+        assert!(!root.join("assets").exists());
+        fs::remove_file(root.join(&imported.0)).unwrap();
+        fs::remove_dir(root.join("docs/中文/assets")).unwrap();
+        fs::write(root.join("docs/中文/assets"), b"keep").unwrap();
+        assert!(import_workspace_image_bytes(
+            &root,
+            source,
+            "reject.png",
+            png,
+            ImageAssetDirectory::DocumentAssets
+        )
+        .is_err());
+        assert_eq!(fs::read(root.join("docs/中文/assets")).unwrap(), b"keep");
+        assert!(serde_json::from_str::<ImageAssetDirectory>("\"../../outside\"").is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_an_image_directory_junction_without_writing_its_target() {
+        let directory = test_directory("image-junction");
+        let external = test_directory("image-junction-target");
+        fs::create_dir_all(directory.join("docs")).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        fs::write(directory.join("docs/current.md"), b"current").unwrap();
+        let root = fs::canonicalize(&directory).unwrap();
+        let link = root.join("docs/current.assets");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&external)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "junction fixture: {:?}", status);
+        assert!(import_workspace_image_bytes(
+            &root,
+            "docs/current.md",
+            "reject.png",
+            b"\x89PNG\r\n\x1a\nfixture",
+            ImageAssetDirectory::DocumentStem
+        )
+        .is_err());
+        assert!(!external.join("reject.png").exists());
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(external).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn imports_into_an_existing_directory_with_different_windows_case() {
+        let directory = test_directory("image-directory-case");
+        fs::create_dir_all(directory.join("docs/Assets")).unwrap();
+        fs::write(directory.join("docs/current.md"), b"current").unwrap();
+        let root = fs::canonicalize(&directory).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nfixture";
+        let imported = import_workspace_image_bytes(
+            &root,
+            "docs/current.md",
+            "picture.png",
+            png,
+            ImageAssetDirectory::DocumentAssets,
+        )
+        .unwrap();
+        assert_eq!(fs::read(root.join(imported.0)).unwrap(), png);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -2585,19 +3182,323 @@ mod tests {
         assert_eq!(inspection.issues[1].target, "../assets/not.txt");
 
         assert_eq!(
-            markdown_image_targets("![escaped](<../assets/a b.png>) and ![paren](a\\(b\\).png)")
-                .into_iter()
-                .map(|target| (target.start, target.target))
-                .collect::<Vec<_>>(),
+            markdown_image_targets(
+                "![escaped](<../assets/a b.png>) and ![paren](a\\(b\\).png)",
+                &mut false
+            )
+            .into_iter()
+            .map(|target| (target.start, target.target))
+            .collect::<Vec<_>>(),
             vec![
                 (12, "../assets/a b.png".to_owned()),
                 (45, "a(b).png".to_owned())
             ]
         );
-        assert!(
-            markdown_image_targets("`![code](missing.png)` \\![escaped](missing.png)").is_empty()
-        );
+        assert!(markdown_image_targets(
+            "`![code](missing.png)` \\![escaped](missing.png)",
+            &mut false
+        )
+        .is_empty());
         fs::remove_dir_all(directory).expect("remove inspection fixture");
+    }
+
+    #[test]
+    fn sized_html_images_survive_image_and_document_moves_with_exact_surrounding_bytes() {
+        let directory = test_directory("sized-html-images");
+        fs::create_dir_all(directory.join("docs/nested")).unwrap();
+        fs::create_dir_all(directory.join("assets")).unwrap();
+        fs::write(directory.join("assets/a&b.png"), [1, 2, 3]).unwrap();
+        let original = concat!(
+            "# 图片\r\n\r\n",
+            "<p align=\"center\"><img src=\"../assets/a&amp;b.png\" alt=\"![伪引用](../assets/absent.png)\" width=\"320\"></p>\r\n\r\n",
+            "`<img src=\"not-real.png\">`\r\n",
+            "<!-- <img src=\"comment.png\"> -->\r\n",
+            "`<!--` 注释标记的代码示例\r\n",
+            "<!-- 多行注释\r\n```\r\n<img src=\"comment.png\">\r\n![注释](absent.png)\r\n    -->\r\n",
+            "```html\r\n<img src=\"code.png\">\r\n```\r\n"
+        );
+        fs::write(directory.join("docs/one.md"), original).unwrap();
+        let root = fs::canonicalize(&directory).unwrap();
+        assert!(inspect_workspace_images(&root).unwrap().issues.is_empty());
+        let preview =
+            preview_workspace_image_move(&root, "assets/a&b.png", "assets/new image.png").unwrap();
+        assert_eq!(preview.updates.len(), 1);
+        move_workspace_image_and_rewrite(&root, "assets/a&b.png", "assets/new image.png", |_| {
+            false
+        })
+        .unwrap();
+        let expected = original.replace("../assets/a&amp;b.png", "../assets/new%20image.png");
+        assert_eq!(
+            fs::read_to_string(root.join("docs/one.md")).unwrap(),
+            expected
+        );
+        move_workspace_document_and_rewrite(&root, "docs/one.md", "docs/nested/one.md", |_| false)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("docs/nested/one.md")).unwrap(),
+            expected.replace("../assets/new%20image.png", "../../assets/new%20image.png")
+        );
+        assert!(inspect_workspace_images(&root).unwrap().issues.is_empty());
+        assert_eq!(
+            fs::read(root.join("assets/new image.png")).unwrap(),
+            [1, 2, 3]
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn image_operations_sync_approved_open_documents_with_exact_bytes_and_utf16_changes() {
+        for operation in ["move", "copy", "consolidate"] {
+            let directory = test_directory(&format!("open-image-{operation}"));
+            fs::create_dir_all(directory.join("docs")).unwrap();
+            fs::create_dir_all(directory.join("images")).unwrap();
+            fs::write(directory.join("images/photo.png"), [0, 1, 128, 255]).unwrap();
+            let root = fs::canonicalize(&directory).unwrap();
+            let path = root.join("docs/note.md");
+            let original = concat!(
+                "\u{feff}# 中文🙂\r\n\r\n",
+                "![说明](../images/photo.png \"保留标题\") 结尾🙂\r\n",
+                "<p align=\"center\"><img src=\"../images/photo.png\" alt=\"图🙂\" width=\"320\"></p>\r\n",
+                "`![示例](../images/photo.png)`\r\n",
+            );
+            fs::write(&path, original).unwrap();
+            let snapshots = HashMap::from([(
+                path.clone(),
+                crate::file_io::read_document(&path).unwrap().1,
+            )]);
+            let destination = "images/new.png";
+            let preview =
+                preview_workspace_image_move(&root, "images/photo.png", destination).unwrap();
+            let consolidation = preview_workspace_image_consolidation(&root, "assets").unwrap();
+            // A body-only edit keeps the plan identical but invalidates the open snapshot.
+            let external = original.replace("中文🙂", "外部🙂");
+            fs::write(&path, &external).unwrap();
+            let run = |snapshots: &HashMap<PathBuf, String>| match operation {
+                "move" => super::move_workspace_image_with_open_links(
+                    &root,
+                    "images/photo.png",
+                    destination,
+                    &preview,
+                    snapshots,
+                    |_| true,
+                ),
+                "copy" => super::copy_workspace_image_with_open_links(
+                    &root,
+                    "images/photo.png",
+                    destination,
+                    &preview,
+                    snapshots,
+                    |_| true,
+                ),
+                _ => super::consolidate_workspace_images_with_open_links(
+                    &root,
+                    "assets",
+                    &consolidation,
+                    snapshots,
+                    |_| true,
+                ),
+            };
+            assert!(run(&snapshots).unwrap_err().contains("快照"));
+            assert_eq!(fs::read_to_string(&path).unwrap(), external);
+            assert!(!root.join(destination).exists());
+            assert!(!root.join("assets").exists());
+            assert_eq!(
+                fs::read(root.join("images/photo.png")).unwrap(),
+                [0, 1, 128, 255]
+            );
+            fs::write(&path, original).unwrap();
+            let current = HashMap::from([(
+                path.clone(),
+                crate::file_io::read_document(&path).unwrap().1,
+            )]);
+            let result = run(&current).unwrap();
+            assert_eq!(result.changed_documents, ["docs/note.md"]);
+            assert_eq!(result.open_updates.len(), 1);
+            let update = &result.open_updates[0];
+            assert_eq!(update.original_path, path.to_string_lossy());
+            assert_eq!(update.path, update.original_path);
+            assert_eq!(update.changes.len(), 2);
+            let target = if operation == "consolidate" {
+                "../assets/photo.png"
+            } else {
+                "../images/new.png"
+            };
+            let expected = original.replacen("../images/photo.png", target, 2);
+            assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+            assert_eq!(
+                crate::file_io::read_document(&path).unwrap().1,
+                update.disk_fingerprint
+            );
+            let mut edited: Vec<u16> = original
+                .trim_start_matches('\u{feff}')
+                .replace("\r\n", "\n")
+                .encode_utf16()
+                .collect();
+            for change in update.changes.iter().rev() {
+                edited.splice(change.from..change.to, change.insert.encode_utf16());
+            }
+            assert_eq!(
+                String::from_utf16(&edited).unwrap(),
+                expected
+                    .trim_start_matches('\u{feff}')
+                    .replace("\r\n", "\n")
+            );
+            assert_eq!(
+                fs::read(root.join(if operation == "consolidate" {
+                    "assets/photo.png"
+                } else {
+                    destination
+                }))
+                .unwrap(),
+                [0, 1, 128, 255]
+            );
+            assert_eq!(root.join("images/photo.png").exists(), operation != "move");
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn image_copy_and_consolidation_without_open_approval_do_not_mutate_files() {
+        let directory = test_directory("image-missing-approval");
+        fs::create_dir_all(directory.join("images")).unwrap();
+        fs::write(directory.join("images/photo.png"), [1, 2, 3]).unwrap();
+        fs::write(directory.join("note.md"), "![图](images/photo.png)\n").unwrap();
+        let root = fs::canonicalize(&directory).unwrap();
+        let original = fs::read(root.join("note.md")).unwrap();
+        assert!(copy_workspace_image_and_rewrite(
+            &root,
+            "images/photo.png",
+            "images/copy.png",
+            |_| true
+        )
+        .is_err());
+        let preview = preview_workspace_image_consolidation(&root, "assets").unwrap();
+        assert!(consolidate_workspace_images(&root, "assets", &preview, |_| true).is_err());
+        assert_eq!(fs::read(root.join("note.md")).unwrap(), original);
+        assert_eq!(fs::read(root.join("images/photo.png")).unwrap(), [1, 2, 3]);
+        assert!(!root.join("images/copy.png").exists());
+        assert!(!root.join("assets").exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn image_relocation_refuses_changed_plans_and_destination_races() {
+        for copy in [false, true] {
+            let directory = test_directory(if copy {
+                "copy-image-plan"
+            } else {
+                "move-image-plan"
+            });
+            fs::create_dir_all(directory.join("images")).unwrap();
+            fs::write(directory.join("images/photo.png"), [1, 2, 3]).unwrap();
+            fs::write(directory.join("note.md"), "![图](images/photo.png)\n").unwrap();
+            let root = fs::canonicalize(&directory).unwrap();
+            let mut preview =
+                preview_workspace_image_move(&root, "images/photo.png", "images/new.png").unwrap();
+            preview.updates[0].to_target = "wrong.png".to_owned();
+            let run = |expected: &super::WorkspaceImageMovePreview, race: bool| {
+                super::relocate_workspace_image_with_open_links(
+                    &root,
+                    "images/photo.png",
+                    "images/new.png",
+                    expected,
+                    &HashMap::new(),
+                    |_| {
+                        if race {
+                            fs::write(root.join("images/new.png"), [9]).unwrap();
+                        }
+                        false
+                    },
+                    if copy {
+                        super::ImageFileAction::Copy
+                    } else {
+                        super::ImageFileAction::Move
+                    },
+                )
+            };
+            assert!(run(&preview, false).unwrap_err().contains("计划"));
+            assert!(!root.join("images/new.png").exists());
+            let current =
+                preview_workspace_image_move(&root, "images/photo.png", "images/new.png").unwrap();
+            assert!(run(&current, true).is_err());
+            assert_eq!(fs::read(root.join("images/new.png")).unwrap(), [9]);
+            assert_eq!(fs::read(root.join("images/photo.png")).unwrap(), [1, 2, 3]);
+            assert_eq!(
+                fs::read_to_string(root.join("note.md")).unwrap(),
+                "![图](images/photo.png)\n"
+            );
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn image_copy_and_consolidation_roll_back_when_disk_changes_after_planning() {
+        for consolidate in [false, true] {
+            let directory = test_directory(if consolidate {
+                "consolidate-image-conflict"
+            } else {
+                "copy-image-conflict"
+            });
+            fs::create_dir_all(directory.join("images")).unwrap();
+            fs::write(directory.join("images/photo.png"), [1, 2, 3]).unwrap();
+            fs::write(directory.join("note.md"), "![图](images/photo.png)\n").unwrap();
+            let root = fs::canonicalize(&directory).unwrap();
+            let preview =
+                preview_workspace_image_move(&root, "images/photo.png", "images/copy.png").unwrap();
+            let consolidation = preview_workspace_image_consolidation(&root, "assets").unwrap();
+            let inject = |path: &Path| {
+                fs::write(path, "外部正文🙂\n").unwrap();
+                false
+            };
+            let error = if consolidate {
+                super::consolidate_workspace_images_with_open_links(
+                    &root,
+                    "assets",
+                    &consolidation,
+                    &HashMap::new(),
+                    inject,
+                )
+            } else {
+                super::copy_workspace_image_with_open_links(
+                    &root,
+                    "images/photo.png",
+                    "images/copy.png",
+                    &preview,
+                    &HashMap::new(),
+                    inject,
+                )
+            }
+            .unwrap_err();
+            assert!(error.contains("已回滚"));
+            assert_eq!(
+                fs::read_to_string(root.join("note.md")).unwrap(),
+                "外部正文🙂\n"
+            );
+            assert_eq!(fs::read(root.join("images/photo.png")).unwrap(), [1, 2, 3]);
+            assert!(!root.join("images/copy.png").exists());
+            assert!(!root.join("assets").exists());
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn image_write_previews_refuse_documents_that_cannot_be_completely_scanned() {
+        let directory = test_directory("image-incomplete-scan");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("photo.png"), [1]).unwrap();
+        let root = fs::canonicalize(&directory).unwrap();
+        for bytes in [
+            vec![0],
+            vec![0xff],
+            vec![b'a'; super::MAX_WORKSPACE_SEARCH_BYTES as usize + 1],
+        ] {
+            fs::write(root.join("note.md"), &bytes).unwrap();
+            assert!(preview_workspace_image_move(&root, "photo.png", "new.png").is_err());
+            assert_eq!(fs::read(root.join("note.md")).unwrap(), bytes);
+            assert_eq!(fs::read(root.join("photo.png")).unwrap(), [1]);
+            assert!(!root.join("new.png").exists());
+        }
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -2927,6 +3828,167 @@ mod tests {
     }
 
     #[test]
+    fn synchronizes_open_links_only_with_current_fingerprints_and_utf16_edits() {
+        let directory = test_directory("rename-synchronized-open-links");
+        fs::create_dir_all(&directory).unwrap();
+        let root = fs::canonicalize(&directory).unwrap();
+        let original = "\u{feff}# 中文🙂\r\n\r\n[self](source.md#标题) 及 [再次](source.md)\r\n";
+        fs::write(root.join("source.md"), original).unwrap();
+        fs::write(root.join("index.md"), "中文🙂 [source](source.md)\n").unwrap();
+        let snapshots: std::collections::HashMap<_, _> = ["source.md", "index.md"]
+            .into_iter()
+            .map(|name| {
+                let path = root.join(name);
+                let fingerprint = crate::file_io::read_document(&path).unwrap().1;
+                (path, fingerprint)
+            })
+            .collect();
+        // A body-only external edit leaves the link preview unchanged, but must
+        // still invalidate the approved snapshot before moving any file.
+        fs::write(root.join("index.md"), "外部编辑🙂 [source](source.md)\n").unwrap();
+        let error = super::rename_workspace_document_with_open_links(
+            &root,
+            "source.md",
+            "renamed.md",
+            &snapshots,
+            |_| true,
+        )
+        .unwrap_err();
+        assert!(error.contains("磁盘内容已变化"));
+        assert_eq!(
+            fs::read_to_string(root.join("source.md")).unwrap(),
+            original
+        );
+        assert!(!root.join("renamed.md").exists());
+        let mut snapshots = snapshots;
+        snapshots.insert(
+            root.join("index.md"),
+            crate::file_io::read_document(&root.join("index.md"))
+                .unwrap()
+                .1,
+        );
+        let result = super::rename_workspace_document_with_open_links(
+            &root,
+            "source.md",
+            "renamed.md",
+            &snapshots,
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(result.open_updates.len(), 2);
+        let update = result
+            .open_updates
+            .iter()
+            .find(|item| item.path.ends_with("renamed.md"))
+            .unwrap();
+        let mut edited: Vec<u16> = original
+            .trim_start_matches('\u{feff}')
+            .replace("\r\n", "\n")
+            .encode_utf16()
+            .collect();
+        for change in update.changes.iter().rev() {
+            edited.splice(change.from..change.to, change.insert.encode_utf16());
+        }
+        assert_eq!(
+            String::from_utf16(&edited).unwrap(),
+            "# 中文🙂\n\n[self](renamed.md#标题) 及 [再次](renamed.md)\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("renamed.md")).unwrap(),
+            original.replace("source.md", "renamed.md")
+        );
+        assert_eq!(
+            crate::file_io::read_document(&root.join("renamed.md"))
+                .unwrap()
+                .1,
+            update.disk_fingerprint
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("index.md")).unwrap(),
+            "外部编辑🙂 [source](renamed.md)\n"
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn moves_saved_open_directory_documents_and_keeps_unchanged_bytes_authorized() {
+        let directory = test_directory("move-open-directory-links");
+        fs::create_dir_all(directory.join("project/guide")).unwrap();
+        fs::create_dir(directory.join("archive")).unwrap();
+        fs::write(directory.join("outside.md"), "# 外部文档\n").unwrap();
+        fs::write(
+            directory.join("project/guide/a.md"),
+            "中文🙂 [外链](../../outside.md)\r\n",
+        )
+        .unwrap();
+        let unchanged = "\u{feff}# 不含链接🙂\r\n原始正文\r\n";
+        fs::write(directory.join("project/unchanged.md"), unchanged).unwrap();
+        fs::write(
+            directory.join("index.md"),
+            "[入链](project/guide/a.md#标题)\n",
+        )
+        .unwrap();
+        let root = fs::canonicalize(&directory).unwrap();
+        let mut snapshots: std::collections::HashMap<_, _> =
+            ["project/guide/a.md", "project/unchanged.md", "index.md"]
+                .into_iter()
+                .map(|name| {
+                    let path = root.join(name);
+                    (
+                        path.clone(),
+                        crate::file_io::read_document(&path).unwrap().1,
+                    )
+                })
+                .collect();
+        let fingerprint = snapshots
+            .remove(&root.join("project/unchanged.md"))
+            .unwrap();
+        let error = super::move_workspace_document_with_open_links(
+            &root,
+            "project",
+            "archive/project",
+            &snapshots,
+            |path| path != root.join("outside.md"),
+        )
+        .unwrap_err();
+        assert!(error.contains("unchanged.md"));
+        assert!(root.join("project/guide/a.md").exists());
+        assert!(!root.join("archive/project").exists());
+        snapshots.insert(root.join("project/unchanged.md"), fingerprint.clone());
+        let result = super::move_workspace_document_with_open_links(
+            &root,
+            "project",
+            "archive/project",
+            &snapshots,
+            |path| path != root.join("outside.md"),
+        )
+        .unwrap();
+        assert_eq!(result.open_updates.len(), 3);
+        assert_eq!(result.changed_documents.len(), 2);
+        let relocated = result
+            .open_updates
+            .iter()
+            .find(|update| update.path.ends_with("unchanged.md"))
+            .unwrap();
+        assert!(relocated.changes.is_empty());
+        assert_eq!(relocated.disk_fingerprint, fingerprint);
+        assert_eq!(
+            fs::read_to_string(root.join("archive/project/unchanged.md")).unwrap(),
+            unchanged
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("archive/project/guide/a.md")).unwrap(),
+            "中文🙂 [外链](../../../outside.md)\r\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("index.md")).unwrap(),
+            "[入链](archive/project/guide/a.md#标题)\n"
+        );
+        assert!(!root.join("project").exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn rewrites_links_across_a_moved_directory_tree() {
         let directory = test_directory("move-directory-links");
         fs::create_dir_all(directory.join("project/guide")).expect("create guide directory");
@@ -3207,6 +4269,8 @@ mod tests {
         fs::create_dir_all(&outside).expect("create outside");
         fs::write(outside.join("secret.md"), b"secret").expect("write outside file");
         symlink(outside.join("secret.md"), directory.join("linked.md")).expect("create symlink");
+        symlink(outside.join("absent.md"), directory.join("dangling.md"))
+            .expect("create dangling symlink");
         symlink(&outside, directory.join("linked-directory")).expect("create directory symlink");
         let mixed = directory.join("mixed");
         fs::create_dir(&mixed).expect("create mixed directory");
@@ -3219,6 +4283,15 @@ mod tests {
             .iter()
             .all(|entry| !entry.relative_path.contains("linked")));
         assert!(resolve_workspace_file(&root, "linked.md").is_err());
+        assert!(
+            resolve_workspace_document_link(&root, "mixed/normal.md", "../dangling.md").is_err()
+        );
+        assert!(create_workspace_document(&root, "dangling.md").is_err());
+        assert!(fs::symlink_metadata(directory.join("dangling.md"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!outside.join("absent.md").exists());
         assert!(resolve_workspace_destination(&root, "linked-directory/new.md").is_err());
         assert!(copy_workspace_entry(&root, "mixed", "mixed-copy").is_err());
         assert!(!directory.join("mixed-copy").exists());

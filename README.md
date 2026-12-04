@@ -9,7 +9,7 @@ MDEditor is a local-first Markdown desktop editor. Your Markdown text is the doc
 - **Write and recover safely:** work in multiple tabs with independent undo histories; preserve UTF-8 BOM, line endings and final newlines; compare external changes, reload or save a protected copy; save atomically and recover unsaved work after a crash. Restart restores saved tabs, the folder, caret and reading positions from current disk contents.
 - **Edit Markdown directly:** use source, hybrid or split views, use the formatting toolbar, find and replace text, navigate the outline, edit GFM tables and task lists, and use focus or typewriter mode.
 - **Work with local files:** open individual documents or an explicitly authorized folder, search the workspace, follow local links and import images by file picker, paste or drag and drop. Right-click a document tab to rename, copy its path or reveal it; F2 renames the active file.
-- **Preview and export:** render KaTeX, Mermaid and local images; export sanitized HTML and PNG; print or save as PDF; and optionally export DOCX through Pandoc. Offline US/UK English spellcheck is opt-in.
+- **Preview and export:** render KaTeX, Mermaid and local images; export sanitized HTML and PNG; directly export PDF with heading bookmarks and print presets on Windows, or use system printing; and optionally export DOCX through Pandoc with a persistent local Word reference template. Offline US/UK English spellcheck is opt-in.
 
 The Markdown profile covers CommonMark, GFM tables, task lists, strikethrough and autolinks, plus footnotes, YAML front matter, `[toc]`, GitHub alerts, math and Mermaid. Markdown remains the only saved document state.
 

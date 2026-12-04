@@ -2,14 +2,14 @@ import type { WorkspaceEntry } from "@mdeditor/document-session";
 
 const MARKDOWN_EXTENSIONS = [".md", ".markdown", ".mdown", ".mkd"];
 
-function isMarkdownPath(path: string): boolean {
+export function isMarkdownPath(path: string): boolean {
   const normalized = path.toLocaleLowerCase();
   return MARKDOWN_EXTENSIONS.some((extension) =>
     normalized.endsWith(extension),
   );
 }
 
-function fuzzyScore(candidate: string, query: string): number | null {
+export function fuzzyScore(candidate: string, query: string): number | null {
   const haystack = candidate.toLocaleLowerCase();
   const needle = query.toLocaleLowerCase();
   let score = 0;

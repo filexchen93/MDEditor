@@ -20,6 +20,7 @@ enum SaveStage {
     DataWritten,
     DataSynced,
     BeforeReplace,
+    ReplaceRetry,
     AfterReplace,
 }
 
@@ -291,6 +292,36 @@ fn sync_parent_directory(_target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn retryable_replace_error(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+fn replace_with_retries<F>(
+    source: &Path,
+    target: &Path,
+    expected: Option<&str>,
+    hook: &mut F,
+) -> Result<(), SaveError>
+where
+    F: FnMut(SaveStage) -> io::Result<()>,
+{
+    // Windows readers/scanners may temporarily deny deletion. Keep the flushed
+    // temporary file, but recheck the disk snapshot before every replacement.
+    for attempt in 0..=12 {
+        ensure_expected_state(target, expected)?;
+        hook(SaveStage::BeforeReplace)?;
+        match replace_file(source, target) {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < 12 && retryable_replace_error(&error) => {
+                hook(SaveStage::ReplaceRetry)?;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    unreachable!("the final replacement attempt always returns")
+}
+
 pub fn atomic_save(
     target: &Path,
     bytes: &[u8],
@@ -338,9 +369,7 @@ where
     let replacement = (|| -> Result<(), SaveError> {
         // Recheck after the potentially slow write so a concurrent external edit
         // is not silently overwritten at the final rename boundary.
-        ensure_expected_state(target, expected_fingerprint)?;
-        hook(SaveStage::BeforeReplace)?;
-        replace_file(&temporary, target)?;
+        replace_with_retries(&temporary, target, expected_fingerprint, &mut hook)?;
         hook(SaveStage::AfterReplace)?;
         sync_parent_directory(target)?;
         Ok(())
@@ -537,6 +566,98 @@ mod tests {
         assert!(matches!(error, SaveError::Conflict));
         assert_eq!(fs::read(&target).expect("read target"), b"external");
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    #[cfg(windows)]
+    fn block_replacement(path: &std::path::Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Permit reads and writes, but withhold FILE_SHARE_DELETE.
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(path)
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retries_a_temporarily_blocked_windows_replacement_without_rewriting_the_temp_file() {
+        let directory = test_directory("sharing-release");
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("note.md");
+        fs::write(&target, b"original").unwrap();
+        let fingerprint = read_document(&target).unwrap().1;
+        let mut blocker = Some(block_replacement(&target));
+        let mut retries = 0;
+        let mut writes = 0;
+        let saved = atomic_save_with_hook(&target, b"saved", Some(&fingerprint), |stage| {
+            if stage == SaveStage::ReplaceRetry {
+                retries += 1;
+                drop(blocker.take());
+            }
+            if stage == SaveStage::DataWritten {
+                writes += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(retries, 1);
+        assert_eq!(writes, 1);
+        assert_eq!(fs::read(&target).unwrap(), b"saved");
+        assert_eq!(read_document(&target).unwrap().1, saved);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_an_external_edit_during_a_windows_replacement_retry() {
+        let directory = test_directory("sharing-conflict");
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("note.md");
+        fs::write(&target, b"original").unwrap();
+        let fingerprint = read_document(&target).unwrap().1;
+        let blocker = block_replacement(&target);
+        let mut retries = 0;
+        let error = atomic_save_with_hook(&target, b"editor", Some(&fingerprint), |stage| {
+            if stage == SaveStage::ReplaceRetry {
+                retries += 1;
+                fs::write(&target, b"external")?;
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        drop(blocker);
+        assert!(matches!(error, SaveError::Conflict));
+        assert_eq!(retries, 1);
+        assert_eq!(fs::read(&target).unwrap(), b"external");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stops_retrying_a_permanently_blocked_windows_replacement_and_cleans_up() {
+        let directory = test_directory("sharing-permanent");
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("note.md");
+        fs::write(&target, b"original").unwrap();
+        let fingerprint = read_document(&target).unwrap().1;
+        let blocker = block_replacement(&target);
+        let mut retries = 0;
+        let error = atomic_save_with_hook(&target, b"editor", Some(&fingerprint), |stage| {
+            if stage == SaveStage::ReplaceRetry {
+                retries += 1;
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        drop(blocker);
+        assert!(matches!(error, SaveError::Io(ref error) if super::retryable_replace_error(error)));
+        assert_eq!(retries, 12);
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

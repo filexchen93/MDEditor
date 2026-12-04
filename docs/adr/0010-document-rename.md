@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-09-29
+- Update: [0016](0016-synchronize-open-document-links.md) supersedes the restriction on rewriting saved open documents during same-directory rename. Other decisions below remain in effect.
 
 ## Decision
 
