@@ -7461,10 +7461,7 @@ describe("Native Tauri workflows", () => {
       await tab(true);
       await waitForSource(editor, before);
       await $(".format-menu > summary").click();
-      assert.equal(
-        await $('[data-format-command="indentList"]').isEnabled(),
-        true,
-      );
+      await $('[data-format-command="indentList"]').waitForEnabled();
       // Use the actual button click without the embedded driver's post-click focus override.
       await browser.execute(
         (element) => element.click(),
