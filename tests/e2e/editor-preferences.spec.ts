@@ -66,7 +66,7 @@ test("cached documents apply changed font and wrapping once, then retain the new
   await page.getByText("设置", { exact: true }).click();
   await page.getByRole("tab", { name: "编辑", exact: true }).click();
   await page.getByRole("slider", { name: "字号" }).fill("20");
-  await page.getByRole("checkbox", { name: "自动换行" }).check();
+  await page.getByRole("checkbox", { name: "自动换行", exact: true }).check();
   await page.getByText("设置", { exact: true }).click();
   const tabs = page.locator('.document-tabs [role="tab"]');
   await tabs.nth(0).click();

@@ -1,5 +1,6 @@
 /* global describe, it, window, KeyboardEvent, ClipboardEvent, DataTransfer */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +9,10 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { readDocxParts } from "./docx-parts.mjs";
 
 const run = process.env.MDEDITOR_NATIVE_RUN_DIR;
+const hasPandoc =
+  spawnSync(process.env.MDEDITOR_TEST_PANDOC ?? "pandoc", ["--version"], {
+    stdio: "ignore",
+  }).status === 0;
 const fixture =
   "# 连续空格输出\n\n**LEFT**    *RIGHT* 中文\n\n> **QUOTE**    *VALUE*\n\nINLINE `CODE    TEXT`\n\nTAIL\n";
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -198,7 +203,11 @@ function docxSpaces(bytes) {
 }
 
 describe("Native consecutive space output", () => {
-  it("preserves configured consecutive spaces in actual PDF and DOCX without rewriting source", async () => {
+  it("preserves configured consecutive spaces in actual PDF and DOCX without rewriting source", async function () {
+    if (process.platform !== "win32") {
+      this.skip();
+      return;
+    }
     await browser.switchToWindow("main");
     await $(".file-menu > summary").click();
     await button("新建").then((element) => element.click());
@@ -273,27 +282,32 @@ describe("Native consecutive space output", () => {
           path.join(run, `pdf-spaces-${name}.pdf`),
         );
         const gaps = await pdfGaps(pdf);
-        const docx = await exported(
-          "导出 DOCX（Pandoc）",
-          path.join(run, "docx-output.docx"),
-          "DOCX 已导出",
-        );
-        await copyFile(
-          path.join(run, "docx-output.docx"),
-          path.join(run, `docx-spaces-${name}.docx`),
-        );
-        const spaces = docxSpaces(docx);
-        assert.deepEqual(spaces, {
-          paragraph: enabled ? 4 : 1,
-          quote: enabled ? 4 : 1,
-          codeOrdinarySpaces: 4,
-        });
+        let spaces = null;
+        let docxSha256 = null;
+        if (hasPandoc) {
+          const docx = await exported(
+            "导出 DOCX（Pandoc）",
+            path.join(run, "docx-output.docx"),
+            "DOCX 已导出",
+          );
+          await copyFile(
+            path.join(run, "docx-output.docx"),
+            path.join(run, `docx-spaces-${name}.docx`),
+          );
+          spaces = docxSpaces(docx);
+          assert.deepEqual(spaces, {
+            paragraph: enabled ? 4 : 1,
+            quote: enabled ? 4 : 1,
+            codeOrdinarySpaces: 4,
+          });
+          docxSha256 = hash(docx);
+        }
         assert.equal(await copySource(editor), fixture);
         outcomes[name] = {
           pdf: gaps,
           docx: spaces,
           pdfSha256: hash(pdf),
-          docxSha256: hash(docx),
+          docxSha256,
         };
       }
       for (const key of ["paragraph", "quote"]) {

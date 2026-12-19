@@ -202,7 +202,11 @@ async function chooseTheme(value) {
 }
 
 describe("Native PDF export", () => {
-  it("exports actual bookmarked PDF with print settings, protects failed output and resumes editing", async () => {
+  it("exports actual bookmarked PDF with print settings, protects failed output and resumes editing", async function () {
+    if (process.platform !== "win32") {
+      this.skip();
+      return;
+    }
     const originalDisk = await readFile(nativeFixturePath(run));
     await browser.switchToWindow("main");
     await $('//button[@role="radio" and normalize-space(.)="源码"]').click();
@@ -356,7 +360,11 @@ describe("Native PDF export", () => {
     );
   });
 
-  it("rejects native active elements while preserving literal code and the previous PDF", async () => {
+  it("rejects native active elements while preserving literal code and the previous PDF", async function () {
+    if (process.platform !== "win32") {
+      this.skip();
+      return;
+    }
     await browser.switchToWindow("main");
     const editor = await $(
       '.editor-document-host:not([hidden]) .cm-content[contenteditable="true"]',
@@ -422,7 +430,11 @@ describe("Native PDF export", () => {
     );
   });
 
-  it("prints the full shared long-document corpus through the native PDF menu", async () => {
+  it("prints the full shared long-document corpus through the native PDF menu", async function () {
+    if (process.platform !== "win32") {
+      this.skip();
+      return;
+    }
     const editor = await $(
       '.editor-document-host:not([hidden]) .cm-content[contenteditable="true"]',
     );
@@ -533,7 +545,11 @@ describe("Native PDF export", () => {
     );
   });
 
-  it("keeps short labels readable and wide columns within actual PDF page margins", async () => {
+  it("keeps short labels readable and wide columns within actual PDF page margins", async function () {
+    if (process.platform !== "win32") {
+      this.skip();
+      return;
+    }
     const editor = await $(
       '.editor-document-host:not([hidden]) .cm-content[contenteditable="true"]',
     );

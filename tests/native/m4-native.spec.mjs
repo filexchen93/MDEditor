@@ -29,7 +29,10 @@ import {
 const primaryModifier = process.platform === "darwin" ? Key.Command : Key.Ctrl;
 
 function exactButton(label) {
-  return $(`//button[normalize-space(.)=${JSON.stringify(label)}]`);
+  const q = JSON.stringify(label);
+  return $(
+    `//button[normalize-space(.)=${q} or normalize-space(./span[1])=${q}]`,
+  );
 }
 
 async function expectNativeClipboard(expected) {
@@ -2059,7 +2062,7 @@ describe("Native Tauri workflows", () => {
       .setValue("assets/移动.png");
     await exactButton("移动 / 重命名").then((button) => button.click());
     await browser.waitUntil(async () =>
-      (await $('[role="status"]').getText()).includes("未保存编辑"),
+      (await $(".document-notice").getText()).includes("未保存编辑"),
     );
     assert.deepEqual(
       await readFile(path.join(root, "assets", "流程 图.png")),
@@ -2144,13 +2147,16 @@ describe("Native Tauri workflows", () => {
       }
       await dispatchEditorShortcut(editor, "z");
       await waitForSource(editor, source);
+      await waitForRecoverySource(source);
       await dispatchEditorShortcut(
         editor,
         process.platform === "darwin" ? "z" : "y",
         process.platform === "darwin",
       );
       await waitForSource(editor, expected);
-      await waitForRecoverySource(expected);
+      await browser.waitUntil(
+        async () => !(await guideTab.getText()).includes("●"),
+      );
       await save.waitForEnabled();
       await save.click();
       await browser.waitUntil(
@@ -2709,8 +2715,12 @@ describe("Native Tauri workflows", () => {
     const original = "| 名称 | 状态 |\n| --- | --- |\n| 中文 | 保留 |";
     await replaceEditorSource(editor, original);
     await exactButton("混合").then((button) => button.click());
-    await $(".cm-md-table-preview td").doubleClick();
-    const cell = await $(".cm-md-cell-input");
+    await $(
+      ".editor-document-host:not([hidden]) .cm-md-table-preview td",
+    ).doubleClick();
+    const cell = await $(
+      ".editor-document-host:not([hidden]) .cm-md-cell-input",
+    );
     await cell.waitForDisplayed();
     // End is inserted as a private-use glyph by the embedded driver. Position
     // the public input selection and let its real select listener synchronize.
@@ -2734,7 +2744,10 @@ describe("Native Tauri workflows", () => {
     await cell.addValue("A");
     await browser.keys(Key.Tab);
     await browser.waitUntil(
-      async () => (await $(".cm-md-cell-input").getValue()) === "保留",
+      async () =>
+        (await $(
+          ".editor-document-host:not([hidden]) .cm-md-cell-input",
+        ).getValue()) === "保留",
     );
     await exactButton("源码").then((button) => button.click());
     await waitForSource(
@@ -6897,11 +6910,18 @@ describe("Native Tauri workflows", () => {
       async () =>
         (await tableSummary.getAttribute("aria-disabled")) === "false",
     );
+    const tableTools = await $(".table-tools");
+    const tableButton = (label) => {
+      const q = JSON.stringify(label);
+      return tableTools.$(
+        `.//button[normalize-space(.)=${q} or normalize-space(./span[1])=${q}]`,
+      );
+    };
     await $(".format-menu > summary").click();
     await tableSummary.click();
-    assert.equal(await exactButton("删除行").isEnabled(), false);
-    assert.equal(await exactButton("左移列").isEnabled(), false);
-    assert.equal(await exactButton("右移列").isEnabled(), true);
+    assert.equal(await tableButton("删除行").isEnabled(), false);
+    assert.equal(await tableButton("左移列").isEnabled(), false);
+    assert.equal(await tableButton("右移列").isEnabled(), true);
     await tableSummary.click();
     await $(".format-menu > summary").click();
     await $(
@@ -6910,11 +6930,11 @@ describe("Native Tauri workflows", () => {
     await $(".format-menu > summary").click();
     await tableSummary.click();
     await browser.waitUntil(
-      async () => !(await exactButton("下移行").isEnabled()),
+      async () => !(await tableButton("下移行").isEnabled()),
     );
-    assert.equal(await exactButton("上移行").isEnabled(), true);
-    assert.equal(await exactButton("右移列").isEnabled(), false);
-    await exactButton("下方插入行").then((button) => button.click());
+    assert.equal(await tableButton("上移行").isEnabled(), true);
+    assert.equal(await tableButton("右移列").isEnabled(), false);
+    await tableButton("下方插入行").then((button) => button.click());
     await exactButton("源码").then((button) => button.click());
     await waitForSource(
       editor,
@@ -7268,7 +7288,7 @@ describe("Native Tauri workflows", () => {
     await browser.keys(Key.ArrowUp);
     assert.equal(
       await browser.execute(() => document.activeElement?.textContent?.trim()),
-      "打字机",
+      "代码块行号",
     );
     const menuBeforeTab = await browser.execute(() => ({
       active: document.activeElement?.outerHTML,

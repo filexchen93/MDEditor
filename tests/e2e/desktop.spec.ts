@@ -5730,7 +5730,7 @@ test("editor settings persist without losing the draft", async ({ page }) => {
   await page.getByText("设置", { exact: true }).click();
   await page.getByRole("tab", { name: "编辑" }).click();
   await page.getByRole("slider", { name: "字号" }).fill("20");
-  await page.getByRole("checkbox", { name: "自动换行" }).check();
+  await page.getByRole("checkbox", { name: "自动换行", exact: true }).check();
 
   await expect(editor).toContainText("settings draft");
   await expect(page.getByText("20px")).toBeVisible();
@@ -5742,7 +5742,9 @@ test("editor settings persist without losing the draft", async ({ page }) => {
   await page.getByText("设置", { exact: true }).click();
   await page.getByRole("tab", { name: "编辑" }).click();
   await expect(page.getByText("20px")).toBeVisible();
-  await expect(page.getByRole("checkbox", { name: "自动换行" })).toBeChecked();
+  await expect(
+    page.getByRole("checkbox", { name: "自动换行", exact: true }),
+  ).toBeChecked();
 });
 
 test("offline spellcheck skips Markdown syntax and applies suggestions", async ({
@@ -7018,16 +7020,19 @@ for (const layout of ["源码", "混合", "双栏"] as const) {
     await editor.press("ControlOrMeta+z");
     await expect.poll(() => readEditorSource(editor)).toBe("甲乙丙");
 
-    await seedEditorSource(page, editor, "中文第一行\nsecond line");
-    await editor.press("ControlOrMeta+a");
+    await seedEditorSource(page, editor, "前文\n中文第一行\nsecond line");
+    await editor.press("ControlOrMeta+Home");
+    await editor.press("ArrowDown");
+    await editor.press("Home");
+    await editor.press("Shift+ControlOrMeta+End");
     await editor.press("Tab");
     await expect
       .poll(() => readEditorSource(editor))
-      .toBe("\t中文第一行\n\tsecond line");
+      .toBe("前文\n\t中文第一行\n\tsecond line");
     await editor.press("Shift+Tab");
     await expect
       .poll(() => readEditorSource(editor))
-      .toBe("中文第一行\nsecond line");
+      .toBe("前文\n中文第一行\nsecond line");
     await expect(editor).toBeFocused();
 
     const code = "```js\nconst name = '中文';\n```";
@@ -7300,14 +7305,14 @@ test("outline derives headings, jumps to source, and updates after edits", async
   await expect(outline).toContainText("没有匹配的标题");
   await filter.fill("");
 
-  await outline.getByRole("button", { name: "细节" }).click();
+  await outline.getByRole("button", { name: "细节", exact: true }).click();
   await page.keyboard.insertText("已定位 ");
 
   await expect
     .poll(() => readEditorSource(editor))
     .toBe(source.replace("## 细节", "## 已定位 细节"));
   await expect(
-    outline.getByRole("button", { name: "已定位 细节" }),
+    outline.getByRole("button", { name: "已定位 细节", exact: true }),
   ).toBeVisible();
 });
 
@@ -8107,7 +8112,7 @@ test("theme and editor preferences persist without replacing history", async ({
     .selectOption("dark");
   await page.getByRole("tab", { name: "编辑" }).click();
   await page.getByRole("slider", { name: "字号" }).fill("21");
-  await page.getByRole("checkbox", { name: "自动换行" }).check();
+  await page.getByRole("checkbox", { name: "自动换行", exact: true }).check();
 
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-theme",
@@ -8135,7 +8140,9 @@ test("theme and editor preferences persist without replacing history", async ({
   ).toHaveValue("dark");
   await page.getByRole("tab", { name: "编辑" }).click();
   await expect(page.getByRole("slider", { name: "字号" })).toHaveValue("21");
-  await expect(page.getByRole("checkbox", { name: "自动换行" })).toBeChecked();
+  await expect(
+    page.getByRole("checkbox", { name: "自动换行", exact: true }),
+  ).toBeChecked();
 });
 
 test("document themes and trusted CSS stay scoped and follow styled exports", async ({
@@ -8603,7 +8610,7 @@ test("M4 writing flow stays canonical through recovery, save, and export", async
   const outline = page.getByRole("navigation", { name: "文档大纲" });
   await outline.getByRole("searchbox", { name: "筛选大纲" }).fill("清单");
   await expect(outline.locator(".outline-jump")).toHaveCount(1);
-  await outline.getByRole("button", { name: "清单" }).click();
+  await outline.getByRole("button", { name: "清单", exact: true }).click();
   await page.locator("details.format-menu > summary").click();
   await page.getByRole("button", { name: "专注", exact: true }).click();
   await page.locator("details.format-menu > summary").click();

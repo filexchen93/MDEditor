@@ -126,7 +126,9 @@ describe("Split preview document boundaries", () => {
     );
     await $('//button[@role="radio" and normalize-space(.)="双栏"]').click();
     await browser.waitUntil(async () => (await metrics()) !== null);
-    const control = await $('[aria-label="文档预览"] input[type="checkbox"]');
+    const control = await $(
+      '//section[@aria-label="文档预览"]//label[contains(normalize-space(.),"同步滚动")]//input[@type="checkbox"]',
+    );
     const original = await control.isSelected();
     if (!original) await control.click();
     const proof = [];

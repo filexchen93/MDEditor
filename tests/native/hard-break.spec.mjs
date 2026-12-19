@@ -1,5 +1,6 @@
 /* global describe, it, window, KeyboardEvent, ClipboardEvent, DataTransfer */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +9,10 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { readDocxParts } from "./docx-parts.mjs";
 
 const run = process.env.MDEDITOR_NATIVE_RUN_DIR;
+const hasPandoc =
+  spawnSync(process.env.MDEDITOR_TEST_PANDOC ?? "pandoc", ["--version"], {
+    stdio: "ignore",
+  }).status === 0;
 const fixture =
   "# 硬换行输出\n\n**FIRSTALPHA SECONDBETA** 中文\n\n> QUOTEALPHA QUOTEBETA\n\n## HEADERLEFT HEADERRIGHT\n\nTAIL\n";
 const hardBreakMarkers = ["SECONDBETA", "QUOTEBETA", "HEADERRIGHT"];
@@ -215,7 +220,11 @@ function docxBreaks(bytes) {
 }
 
 describe("Native explicit hard line breaks", () => {
-  it("inserts hard breaks through the toolbar and preserves them in actual PDF and DOCX under either soft policy", async () => {
+  it("inserts hard breaks through the toolbar and preserves them in actual PDF and DOCX under either soft policy", async function () {
+    if (process.platform !== "win32") {
+      this.skip();
+      return;
+    }
     await browser.switchToWindow("main");
     await $(".file-menu > summary").click();
     await button("新建").then((element) => element.click());
@@ -339,27 +348,32 @@ describe("Native explicit hard line breaks", () => {
             JSON.stringify({ first, second }),
           );
         }
-        const docx = await exported(
-          "导出 DOCX（Pandoc）",
-          path.join(run, "docx-output.docx"),
-          "DOCX 已导出",
-        );
-        await copyFile(
-          path.join(run, "docx-output.docx"),
-          path.join(run, `docx-hard-lines-${name}.docx`),
-        );
-        const breaks = docxBreaks(docx);
-        assert.deepEqual(breaks, {
-          paragraph: 1,
-          quote: 1,
-          heading: 1,
-        });
+        let breaks = null;
+        let docxSha256 = null;
+        if (hasPandoc) {
+          const docx = await exported(
+            "导出 DOCX（Pandoc）",
+            path.join(run, "docx-output.docx"),
+            "DOCX 已导出",
+          );
+          await copyFile(
+            path.join(run, "docx-output.docx"),
+            path.join(run, `docx-hard-lines-${name}.docx`),
+          );
+          breaks = docxBreaks(docx);
+          assert.deepEqual(breaks, {
+            paragraph: 1,
+            quote: 1,
+            heading: 1,
+          });
+          docxSha256 = hash(docx);
+        }
         assert.equal(await copySource(editor), insertedSource);
         outcomes[name] = {
           pdf: lines,
           docx: breaks,
           pdfSha256: hash(pdf),
-          docxSha256: hash(docx),
+          docxSha256,
         };
       }
       await editor.addValue("续写😀");

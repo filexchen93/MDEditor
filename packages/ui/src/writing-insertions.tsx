@@ -1010,14 +1010,17 @@ function HeadingLinkPicker<T extends HeadingLinkTarget>({
 
   useEffect(() => {
     let current = true;
-    void loadHeadings(() => current).then(
-      (links) => {
-        if (current) setHeadings(links);
-      },
-      () => {
-        if (current) setHeadings(null);
-      },
-    );
+    void Promise.resolve().then(() => {
+      if (!current) return;
+      void loadHeadings(() => current).then(
+        (links) => {
+          if (current) setHeadings(links);
+        },
+        () => {
+          if (current) setHeadings(null);
+        },
+      );
+    });
     return () => {
       current = false;
     };

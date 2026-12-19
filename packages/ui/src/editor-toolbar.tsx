@@ -1156,7 +1156,9 @@ export function EditorToolbar({ toolbarRef, ...props }: Props) {
         </summary>
         <div className="paragraph-panel" role="group" aria-label="链接工具">
           {props.editableLinkAvailable ? editLinkButton() : null}
-          {linkMenuActions.map((action) => formatButton(action))}
+          {linkMenuActions.map((action) =>
+            formatButton(action, undefined, false, false),
+          )}
         </div>
       </details>
       <button

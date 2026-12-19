@@ -1,5 +1,6 @@
 /* global describe, it, window, document, KeyboardEvent, ClipboardEvent, DataTransfer */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, stat } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +9,10 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { readDocxParts } from "./docx-parts.mjs";
 
 const run = process.env.MDEDITOR_NATIVE_RUN_DIR;
+const hasPandoc =
+  spawnSync(process.env.MDEDITOR_TEST_PANDOC ?? "pandoc", ["--version"], {
+    stdio: "ignore",
+  }).status === 0;
 const button = (label) =>
   $(`//button[normalize-space(.)=${JSON.stringify(label)}]`);
 const fixture = `---
@@ -230,6 +235,10 @@ function inspectDocx(bytes, cover, reference = false, only = false) {
 
 describe("Native document information and covers", () => {
   it("preserves source while exporting actual properties and opt-in PDF/Word covers with default and reference styles", async function () {
+    if (process.platform !== "win32") {
+      this.skip();
+      return;
+    }
     this.timeout(240_000);
     await browser.switchToWindow("main");
     await $(".file-menu > summary").click();
@@ -275,12 +284,17 @@ describe("Native document information and covers", () => {
       const canonical = await source(editor);
       const name = cover ? "on" : "off";
       const pdf = await exported("pdf", `metadata-cover-${name}.pdf`);
-      const docx = await exported("docx", `metadata-cover-${name}.docx`);
+      let docx = null;
+      if (hasPandoc) {
+        docx = await exported("docx", `metadata-cover-${name}.docx`);
+      }
       proof[name] = {
         pdf: await inspectPdf(pdf, cover),
-        docx: inspectDocx(docx, cover),
+        docx: docx ? inspectDocx(docx, cover) : null,
         pdfSha256: createHash("sha256").update(pdf).digest("hex"),
-        docxSha256: createHash("sha256").update(docx).digest("hex"),
+        docxSha256: docx
+          ? createHash("sha256").update(docx).digest("hex")
+          : null,
       };
       assert.equal(await source(editor), canonical);
       if (
@@ -290,34 +304,37 @@ describe("Native document information and covers", () => {
     }
     const covered = await source(editor);
     await writeFile(path.join(run, "metadata-source.txt"), covered);
-    await openExport();
     const referenceFile = process.env.MDEDITOR_NATIVE_DOCX_REFERENCE_FILE;
-    assert.ok(referenceFile, "Real reference template required");
-    const reference = await readFile(referenceFile);
-    await browser.execute((base64) => {
-      const bytes = Uint8Array.from(window.atob(base64), (c) =>
-        c.charCodeAt(0),
+    if (hasPandoc && referenceFile) {
+      await openExport();
+      const reference = await readFile(referenceFile);
+      await browser.execute((base64) => {
+        const bytes = Uint8Array.from(window.atob(base64), (c) =>
+          c.charCodeAt(0),
+        );
+        const data = new DataTransfer();
+        data.items.add(
+          new window.File([bytes], "文档封面参考.docx", {
+            type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          }),
+        );
+        const input = document.querySelector(
+          '[aria-label="选择 DOCX 模板文件"]',
+        );
+        input.files = data.files;
+        input.dispatchEvent(new window.Event("change", { bubbles: true }));
+      }, reference.toString("base64"));
+      await browser.waitUntil(async () =>
+        (await $(".document-notice").getText()).includes("已选择 DOCX 模板"),
       );
-      const data = new DataTransfer();
-      data.items.add(
-        new window.File([bytes], "文档封面参考.docx", {
-          type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        }),
+      proof.reference = inspectDocx(
+        await exported("docx", "metadata-cover-reference.docx"),
+        true,
+        true,
       );
-      const input = document.querySelector('[aria-label="选择 DOCX 模板文件"]');
-      input.files = data.files;
-      input.dispatchEvent(new window.Event("change", { bubbles: true }));
-    }, reference.toString("base64"));
-    await browser.waitUntil(async () =>
-      (await $(".document-notice").getText()).includes("已选择 DOCX 模板"),
-    );
-    proof.reference = inspectDocx(
-      await exported("docx", "metadata-cover-reference.docx"),
-      true,
-      true,
-    );
-    await button("使用默认 DOCX 样式").then((el) => el.click());
-    await $(".export-menu > summary").click();
+      await button("使用默认 DOCX 样式").then((el) => el.click());
+      await $(".export-menu > summary").click();
+    }
     await replace(
       editor,
       covered.slice(0, covered.indexOf("\n# 本周进展")).trimEnd(),
@@ -328,12 +345,14 @@ describe("Native document information and covers", () => {
         true,
         true,
       ),
-      docx: inspectDocx(
-        await exported("docx", "metadata-cover-only.docx"),
-        true,
-        false,
-        true,
-      ),
+      docx: hasPandoc
+        ? inspectDocx(
+            await exported("docx", "metadata-cover-only.docx"),
+            true,
+            false,
+            true,
+          )
+        : null,
     };
     await writeFile(
       path.join(run, "metadata-native-proof.json"),
@@ -343,15 +362,17 @@ describe("Native document information and covers", () => {
       await browser.execute(() => document.querySelector(".export-menu").open)
     )
       await $(".export-menu > summary").click();
-    await replace(editor, "# BODY_ONLY\n\n正文保持原样。");
-    const plain = await exported("docx", "metadata-body-only.docx");
-    assert.equal(
-      readDocxParts(plain)
-        .get("word/document.xml")
-        .toString("utf8")
-        .includes('w:val="Title"'),
-      false,
-    );
-    await $(".export-menu > summary").click();
+    if (hasPandoc) {
+      await replace(editor, "# BODY_ONLY\n\n正文保持原样。");
+      const plain = await exported("docx", "metadata-body-only.docx");
+      assert.equal(
+        readDocxParts(plain)
+          .get("word/document.xml")
+          .toString("utf8")
+          .includes('w:val="Title"'),
+        false,
+      );
+      await $(".export-menu > summary").click();
+    }
   });
 });

@@ -333,7 +333,7 @@ test("height loss does not reveal a horizontally offscreen caret", async ({
   await start(page, text);
   await page.getByText("设置", { exact: true }).click();
   await page.getByRole("tab", { name: "编辑", exact: true }).click();
-  await page.getByRole("checkbox", { name: "自动换行" }).uncheck();
+  await page.getByRole("checkbox", { name: "自动换行", exact: true }).uncheck();
   await page.getByText("设置", { exact: true }).click();
   await find(page, targetText);
   await editor(page).press("ArrowRight");

@@ -433,7 +433,7 @@ test("document search cancels counting when a newer query arrives", async ({
   const blocked = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route(/document-search-worker-[^/]+\.js/, async (route) => {
+  await page.route(/document-search-worker(?:-[^/]+)?\.js/, async (route) => {
     if (firstWorkerStarted) await route.continue();
     else {
       firstWorkerStarted = true;
@@ -458,7 +458,7 @@ test("document search cancels counting when a newer query arrives", async ({
 test("document search still navigates when the counting worker cannot load", async ({
   page,
 }) => {
-  await page.route(/document-search-worker-[^/]+\.js/, (route) =>
+  await page.route(/document-search-worker(?:-[^/]+)?\.js/, (route) =>
     route.abort(),
   );
   await start(page, "源码", "one two one");

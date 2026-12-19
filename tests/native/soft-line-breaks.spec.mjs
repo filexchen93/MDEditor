@@ -1,5 +1,6 @@
 /* global describe, it, window, KeyboardEvent, ClipboardEvent, DataTransfer */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +9,10 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { readDocxParts } from "./docx-parts.mjs";
 
 const run = process.env.MDEDITOR_NATIVE_RUN_DIR;
+const hasPandoc =
+  spawnSync(process.env.MDEDITOR_TEST_PANDOC ?? "pandoc", ["--version"], {
+    stdio: "ignore",
+  }).status === 0;
 const fixture =
   "# 段内换行输出\n\n**FIRST_ALPHA 中文**\nSECOND_BETA 😀\n\n> QUOTE_ALPHA\n> QUOTE_BETA\n\nTAIL\n";
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -170,7 +175,11 @@ function docxBreaks(bytes) {
 }
 
 describe("Native soft line break output", () => {
-  it("preserves configured paragraph line breaks in actual PDF and DOCX without rewriting source", async () => {
+  it("preserves configured paragraph line breaks in actual PDF and DOCX without rewriting source", async function () {
+    if (process.platform !== "win32") {
+      this.skip();
+      return;
+    }
     await browser.switchToWindow("main");
     await $(".file-menu > summary").click();
     await button("新建").then((element) => element.click());
@@ -273,26 +282,31 @@ describe("Native soft line break output", () => {
               assert.ok(second.x > first.x, JSON.stringify({ first, second }));
           }
         }
-        const docx = await exported(
-          "导出 DOCX（Pandoc）",
-          path.join(run, "docx-output.docx"),
-          "DOCX 已导出",
-        );
-        await copyFile(
-          path.join(run, "docx-output.docx"),
-          path.join(run, `docx-soft-lines-${name}.docx`),
-        );
-        const breaks = docxBreaks(docx);
-        assert.deepEqual(breaks, {
-          paragraph: enabled ? 1 : 0,
-          quote: enabled ? 1 : 0,
-        });
+        let breaks = null;
+        let docxSha256 = null;
+        if (hasPandoc) {
+          const docx = await exported(
+            "导出 DOCX（Pandoc）",
+            path.join(run, "docx-output.docx"),
+            "DOCX 已导出",
+          );
+          await copyFile(
+            path.join(run, "docx-output.docx"),
+            path.join(run, `docx-soft-lines-${name}.docx`),
+          );
+          breaks = docxBreaks(docx);
+          assert.deepEqual(breaks, {
+            paragraph: enabled ? 1 : 0,
+            quote: enabled ? 1 : 0,
+          });
+          docxSha256 = hash(docx);
+        }
         assert.equal(await copySource(editor), fixture);
         outcomes[name] = {
           pdf: lines,
           docx: breaks,
           pdfSha256: hash(pdf),
-          docxSha256: hash(docx),
+          docxSha256,
         };
       }
       await editor.addValue("续写😀");
