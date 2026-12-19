@@ -7,7 +7,7 @@
 - [ ] Markdown source remains the canonical state.
 - [ ] Unrelated source regions are not reformatted or serialized.
 - [ ] File, preview, URL and Tauri permission changes were threat-reviewed.
-- [ ] Any architecture boundary change has an ADR.
+- [ ] Any architecture boundary change is reflected in `docs/DESIGN.md`.
 
 ## Verification
 

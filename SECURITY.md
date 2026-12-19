@@ -1,8 +1,8 @@
 # Security policy
 
-## Supported versions
+## Security fixes
 
-MDEditor has not published a stable release. Security fixes currently target the latest `main` branch.
+Security fixes target the `main` branch. Published installers are listed on [GitHub Releases](https://github.com/filexchen93/MDEditor/releases).
 
 ## Reporting a vulnerability
 

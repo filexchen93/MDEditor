@@ -1,6 +1,6 @@
 # Native Tauri acceptance
 
-The 0.1.0 first-release phase is closed as of 2026-09-28. Its remaining manual acceptance work has been retired by the maintainer; the manual commands and linked checklists below are optional historical/diagnostic tools, not steps required to resume development or release. Automated native tests remain in use. Uncompleted manual checks are not marked passed. See [the post-release plan](../../docs/POST_RELEASE_PLAN.md).
+Automated native tests remain required for desktop changes. The manual commands below are optional diagnostic tools for checking OS-native dialogs, physical IME and display behavior that WebDriver cannot drive directly. See the [architecture and design document](../../docs/DESIGN.md).
 
 Build and run from the repository root with the Node/pnpm and Rust/Tauri
 prerequisites described in the main README:
@@ -19,7 +19,7 @@ The first four commands are automated. On Windows, the manual command builds a
 separately identified application without WebDriver, isolates its recovery and
 WebView data, seeds a Chinese/space-path BOM+CRLF fixture, launches the app with
 production native-dialog behavior and writes an artifact hash summary after the
-window closes. Follow `docs/M4_WINDOWS_MANUAL_ACCEPTANCE.md` while it is open.
+window closes. Record observations in the generated `MANUAL_RESULT.md` while it is open.
 After filling in `MANUAL_RESULT.md`, run `pnpm test:native:manual:verify` (or
 append `-- <run-directory>`) to verify that the decisions, environment fields,
 build identity and Markdown/HTML/PDF hashes form a complete evidence bundle.
@@ -30,6 +30,32 @@ window, and is not treated as human acceptance evidence.
 Linux requires a display server; CI uses `xvfb-run --auto-servernum pnpm test:native`.
 Windows needs permission to create a real WebView2 window. A restricted desktop
 sandbox can reject startup with `os error 5` before a WebDriver session exists.
+
+## Windows manual checks
+
+Use the launcher's seeded document and write outputs inside its isolated run
+directory.
+
+- **IME and editing.** Type `中文输入，标点。emoji🙂ABC` with the system IME in
+  source mode and in hybrid headings, emphasis, tasks and table cells. Confirm
+  each phrase appears once and undo/redo reverses and restores it. Check that
+  focus and typewriter modes keep the caret visible during composition.
+- **Dialogs and byte preservation.** Open the seeded Chinese/space path through
+  the system picker. Use Save As, HTML export and Print/PDF, checking both
+  successful output and cancellation. Compare BOM, line endings and final
+  newline in the saved Markdown. Change the input file externally and confirm
+  that saving detects the conflict and preserves the external bytes.
+- **Keyboard and display.** With a physical keyboard, navigate tabs, the File
+  menu, formatting controls, settings, export and the editor. Check focus
+  visibility and return on Escape. Repeat at the narrowest supported window
+  width, with a Windows contrast theme and at high display scaling. Confirm
+  that controls remain reachable and display changes preserve document bytes
+  and dirty state.
+
+Record the actual IME, display configuration and result of each check in
+`MANUAL_RESULT.md`. Run `pnpm test:native:manual:verify` after closing the app.
+
+## Automated native coverage
 
 The runner launches the built application with the embedded WebDriver plugin.
 It uses real Rust commands for recovery, recent-file opening and saving. No

@@ -178,13 +178,8 @@ writeFileSync(
   "utf8",
 );
 
-console.log("M4/M6 Windows manual acceptance workspace prepared.");
-console.log(
-  `Checklist: ${path.resolve("docs", "M4_WINDOWS_MANUAL_ACCEPTANCE.md")}`,
-);
-console.log(
-  `Display checklist: ${path.resolve("docs", "M6_WINDOWS_DISPLAY_ACCEPTANCE.md")}`,
-);
+console.log("Windows manual acceptance workspace prepared.");
+console.log(`Guide: ${path.resolve("tests", "native", "README.md")}`);
 console.log(`Input fixture: ${inputPath}`);
 console.log(`Choose outputs inside: ${outputDirectory}`);
 console.log(`Record results in: ${resultTemplatePath}`);

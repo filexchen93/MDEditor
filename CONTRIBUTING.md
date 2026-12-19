@@ -19,10 +19,10 @@ Native work also requires stable Rust and the [Tauri 2 platform prerequisites](h
 - Markdown source is the canonical state. Do not introduce an HTML, DOM or AST source of truth.
 - Do not serialize and rewrite an entire document to implement a local edit.
 - Preserve encoding, BOM, line endings and final-newline state in document I/O.
-- Keep dependencies moving in the direction documented in the README and ADRs.
+- Keep dependencies moving in the direction documented in `docs/DESIGN.md`.
 - Treat Markdown, HTML, URLs, images and diagrams as untrusted input.
 - Add regression coverage for behavior changes, including Chinese text and paths where relevant.
-- Record decisions that change an accepted architecture boundary in a new or superseding ADR.
+- Update `docs/DESIGN.md` when changing an accepted architecture or security boundary.
 
 ## Quality gates
 

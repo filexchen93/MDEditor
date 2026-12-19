@@ -1,5 +1,7 @@
-# Local implementation design; intentionally kept out of version control.
-/docs/MDEDITOR_DESIGN.local.md
+# Local-only project status, design drafts, and review evidence archives
+/PROJECT_STATUS.local.md
+/docs/*.local.md
+/docs/assets/
 
 # Dependencies and generated output
 node_modules/
@@ -7,10 +9,19 @@ dist/
 coverage/
 *.tsbuildinfo
 
-# Test and benchmark output
+# Test, benchmark, log, and temporary output
 playwright-report/
 test-results/
 tests/performance/results/
+/output/
+/tmp/
+/temp/
+*.log
+
+# Local environment overrides
+.env
+.env.*
+!.env.example
 
 # Tauri and local tooling
 apps/desktop/src-tauri/target/
@@ -29,3 +40,4 @@ apps/desktop/src-tauri/gen/
 !.vscode/settings.json
 .DS_Store
 Thumbs.db
+desktop.ini
