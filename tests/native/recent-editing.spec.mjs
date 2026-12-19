@@ -31,16 +31,38 @@ const fixture = (language, body) =>
 // complete event to the real WebView handler; never read or inject EditorState.
 async function key(element, name, primary = false, shift = false) {
   await browser.execute(
-    (e, key, primary, shift) => {
+    (e, name, primary, shift, mac) => {
       e.focus();
+      let mappedKey = name;
+      let useMeta = primary && mac;
+      const useCtrl = primary && !mac;
+      if (mac && primary && name === "Home") {
+        mappedKey = "ArrowUp";
+        useMeta = true;
+      } else if (mac && primary && name === "End") {
+        mappedKey = "ArrowDown";
+        useMeta = true;
+      } else if (mac && !primary && name === "End") {
+        mappedKey = "ArrowRight";
+        useMeta = true;
+      }
       const code =
-        { Home: 36, End: 35, ArrowDown: 40, ArrowRight: 39 }[key] ??
-        key.toUpperCase().charCodeAt(0);
+        {
+          Home: 36,
+          End: 35,
+          ArrowUp: 38,
+          ArrowDown: 40,
+          ArrowRight: 39,
+        }[mappedKey] ?? mappedKey.toUpperCase().charCodeAt(0);
       for (const type of ["keydown", "keyup"]) {
         const event = new KeyboardEvent(type, {
-          key,
-          code: key.length === 1 ? `Key${key.toUpperCase()}` : key,
-          ctrlKey: primary,
+          key: mappedKey,
+          code:
+            mappedKey.length === 1
+              ? `Key${mappedKey.toUpperCase()}`
+              : mappedKey,
+          ctrlKey: useCtrl,
+          metaKey: useMeta,
           shiftKey: shift,
           bubbles: true,
           cancelable: true,
@@ -56,6 +78,7 @@ async function key(element, name, primary = false, shift = false) {
     name,
     primary,
     shift,
+    process.platform === "darwin",
   );
   await browser.executeAsync((done) =>
     window.requestAnimationFrame(() =>

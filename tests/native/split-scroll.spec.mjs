@@ -6,10 +6,12 @@ import { browser, $ } from "@wdio/globals";
 import { Key } from "webdriverio";
 import { markdown } from "../fixtures/figure-pagination.mjs";
 
+const primaryModifier = process.platform === "darwin" ? Key.Command : Key.Ctrl;
+
 async function source(editor) {
   await editor.click();
   await browser.execute((e) => e.focus(), editor);
-  await browser.keys([Key.Ctrl, "a"]);
+  await browser.keys([primaryModifier, "a"]);
   return browser.execute((e) => {
     const data = new DataTransfer();
     e.dispatchEvent(
@@ -51,32 +53,43 @@ async function navigate(editor, key) {
     browser.execute(
       (e) =>
         document.activeElement === e &&
-        e.closest(".cm-editor").classList.contains("cm-focused"),
+        (!document.hasFocus() ||
+          e.closest(".cm-editor").classList.contains("cm-focused")),
       editor,
     ),
   );
   // The embedded driver forwards WebDriver's private Home/End codes literally.
   // Exercise the native WebView's editor binding with complete DOM key events.
   await browser.execute(
-    (e, key) => {
+    (e, key, mac) => {
       e.focus();
+      const mapped = mac ? (key === "Home" ? "ArrowUp" : "ArrowDown") : key;
+      const keyCode = mac
+        ? key === "Home"
+          ? 38
+          : 40
+        : key === "Home"
+          ? 36
+          : 35;
       for (const type of ["keydown", "keyup"]) {
         const event = new KeyboardEvent(type, {
-          key,
-          code: key,
-          ctrlKey: true,
+          key: mapped,
+          code: mapped,
+          ctrlKey: !mac,
+          metaKey: mac,
           bubbles: true,
           cancelable: true,
         });
         Object.defineProperties(event, {
-          keyCode: { value: key === "Home" ? 36 : 35 },
-          which: { value: key === "Home" ? 36 : 35 },
+          keyCode: { value: keyCode },
+          which: { value: keyCode },
         });
         e.dispatchEvent(event);
       }
     },
     editor,
     key,
+    process.platform === "darwin",
   );
   await browser.executeAsync((done) => {
     window.requestAnimationFrame(() =>
@@ -174,9 +187,9 @@ describe("Split preview document boundaries", () => {
       await control.click();
       await browser.waitUntil(async () => (await metrics())?.previewTop === 0);
       assert.equal(await source(editor), markdown);
-      await browser.keys([Key.Ctrl, "z"]);
+      await browser.keys([primaryModifier, "z"]);
       assert.equal(await source(editor), previous);
-      await browser.keys([Key.Ctrl, Key.Shift, "z"]);
+      await browser.keys([primaryModifier, Key.Shift, "z"]);
       assert.equal(await source(editor), markdown);
       await writeFile(path.join(run, "split-scroll-source.md.txt"), markdown);
       await writeFile(

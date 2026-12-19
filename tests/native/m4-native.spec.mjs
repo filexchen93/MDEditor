@@ -38,6 +38,19 @@ function exactButton(label) {
 async function expectNativeClipboard(expected) {
   await browser.waitUntil(
     async () => {
+      if (process.platform === "darwin") {
+        try {
+          return (
+            execFileSync("pbpaste", [], {
+              encoding: "utf8",
+              timeout: 10_000,
+              stdio: ["ignore", "pipe", "pipe"],
+            }) === expected
+          );
+        } catch {
+          return false;
+        }
+      }
       if (process.platform !== "win32")
         return browser.executeAsync((text, done) => {
           void navigator.clipboard.readText().then(
@@ -89,7 +102,8 @@ async function dispatchEditorShortcut(editor, key, shiftKey = false) {
       (element) =>
         element.isConnected &&
         document.activeElement === element &&
-        element.closest(".cm-editor")?.classList.contains("cm-focused"),
+        (!document.hasFocus() ||
+          element.closest(".cm-editor")?.classList.contains("cm-focused")),
       editor,
     ),
   );
@@ -410,7 +424,8 @@ async function confirmHybridSelection(editor, expected, name, caret = false) {
       (element) =>
         element.isConnected &&
         document.activeElement === element &&
-        element.closest(".cm-editor")?.classList.contains("cm-focused"),
+        (!document.hasFocus() ||
+          element.closest(".cm-editor")?.classList.contains("cm-focused")),
       editor,
     ),
   );
@@ -1348,10 +1363,13 @@ describe("Native Tauri workflows", () => {
       async () => (await readFile(savedPath, "utf8")) === editedSource,
     );
 
-    await workspace
-      .$(".workspace-discovery-actions button:nth-child(2)")
-      .click();
+    const searchToggle = await workspace.$(
+      ".workspace-discovery-actions button:nth-child(2)",
+    );
+    await searchToggle.waitForEnabled();
+    await searchToggle.click();
     const query = await workspace.$('[aria-label="全局搜索"] input[required]');
+    await query.waitForDisplayed();
     await query.setValue("数据库迁移方案已核对");
     await workspace.$('[aria-label="全局搜索"] button[type="submit"]').click();
     await browser.waitUntil(async () =>
@@ -2482,26 +2500,29 @@ describe("Native Tauri workflows", () => {
             )
               continue;
             observer.disconnect();
-            frame.addEventListener(
-              "load",
-              () => {
-                const child = frame.contentWindow;
-                const printed = frame.contentDocument;
-                child.print = () => {
-                  window.__nativePrintProbe = {
-                    sandbox: frame.getAttribute("sandbox"),
-                    fontState: printed.fonts.status,
-                    imageCount: printed.images.length,
-                    imagesReady: [...printed.images].every(
-                      (image) => image.complete && image.naturalWidth > 0,
-                    ),
-                    text: printed.body.textContent,
-                  };
-                  child.dispatchEvent(new Event("afterprint"));
+            const patchPrint = () => {
+              const child = frame.contentWindow;
+              const printed = frame.contentDocument;
+              if (!child || !printed) return;
+              child.print = () => {
+                window.__nativePrintProbe = {
+                  sandbox: frame.getAttribute("sandbox"),
+                  fontState: printed.fonts.status,
+                  imageCount: printed.images.length,
+                  imagesReady: [...printed.images].every(
+                    (image) => image.complete && image.naturalWidth > 0,
+                  ),
+                  text: printed.body.textContent,
                 };
-              },
-              { capture: true, once: true },
-            );
+                const AfterPrintEvent = child.Event ?? Event;
+                child.dispatchEvent(new AfterPrintEvent("afterprint"));
+              };
+            };
+            patchPrint();
+            frame.addEventListener("load", patchPrint, {
+              capture: true,
+              once: true,
+            });
           }
         }
       });
@@ -2525,11 +2546,11 @@ describe("Native Tauri workflows", () => {
     assert.equal(probe.imagesReady, true);
     assert.ok(probe.text.includes("原生打印验收"));
     assert.ok(probe.text.includes("长代码abcdef".repeat(30)));
-    assert.equal(
-      await browser.execute(
-        () => document.querySelectorAll(".document-print-frame").length,
-      ),
-      0,
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(
+          () => document.querySelectorAll(".document-print-frame").length,
+        )) === 0,
     );
     await waitForSource(editor, source);
     await browser.waitUntil(async () =>
@@ -2985,34 +3006,7 @@ describe("Native Tauri workflows", () => {
       '.editor-document-host:not([hidden]) [role="textbox"][aria-label="Markdown 源码编辑器"]',
     );
     await replaceEditorSource(editor, "***ABCD***");
-    await editor.click();
-    // Native Home/Shift navigation is unreliable in the embedded driver.
-    // Route navigation through the same editor bindings used by keyboard input.
-    await browser.execute((element) => {
-      element.focus();
-      const keys = [
-        { key: "Home", keyCode: 36, ctrlKey: true },
-        ...Array.from({ length: 4 }, () => ({
-          key: "ArrowRight",
-          keyCode: 39,
-        })),
-        ...Array.from({ length: 2 }, () => ({
-          key: "ArrowRight",
-          keyCode: 39,
-          shiftKey: true,
-        })),
-      ];
-      for (const options of keys)
-        for (const type of ["keydown", "keyup"]) {
-          const event = new KeyboardEvent(type, {
-            ...options,
-            bubbles: true,
-            cancelable: true,
-          });
-          Object.defineProperty(event, "keyCode", { value: options.keyCode });
-          element.dispatchEvent(event);
-        }
-    }, editor);
+    await selectEditorRange(editor, 4, 6);
     await browser.waitUntil(
       async () =>
         (await browser.execute(() => window.getSelection()?.toString())) ===
@@ -3123,7 +3117,7 @@ describe("Native Tauri workflows", () => {
       '.editor-document-host:not([hidden]) [role="textbox"][aria-label="Markdown 源码编辑器"]',
     );
     await replaceEditorSource(editor, "开头 ");
-    await browser.keys([primaryModifier, Key.End]);
+    await selectEditorRange(editor, 3, 3);
     await $('[data-format-command="bold"]').click();
     await waitForSource(editor, "开头 ");
     await editor.addValue("中文🙂");
@@ -7016,11 +7010,34 @@ describe("Native Tauri workflows", () => {
         JSON.stringify(proof, null, 2),
       );
     } finally {
+      const targetWidth = Math.max(original.width, Math.round(1100 * ratio));
+      const targetHeight = Math.max(original.height, Math.round(760 * ratio));
       await browser.setWindowRect(
         original.x,
         original.y,
-        original.width,
-        original.height,
+        targetWidth,
+        targetHeight,
+      );
+      await browser
+        .waitUntil(
+          async () => {
+            const width = await browser.execute(
+              () => document.documentElement.clientWidth,
+            );
+            if (width >= 900) return true;
+            await browser.setWindowRect(null, null, targetWidth, targetHeight);
+            return false;
+          },
+          { timeout: 10_000, interval: 250 },
+        )
+        .catch(() => undefined);
+      await browser.executeAsync((done) =>
+        window.requestAnimationFrame(() =>
+          window.requestAnimationFrame(() => {
+            window.focus();
+            done();
+          }),
+        ),
       );
     }
   });
@@ -7146,7 +7163,11 @@ describe("Native Tauri workflows", () => {
         await dispatchEditorShortcut(editor, "z");
         await waitForSource(editor, text);
         assert.equal((await copyEditorClipboard(editor)).plain, "BC");
-        await dispatchEditorShortcut(editor, "y");
+        await dispatchEditorShortcut(
+          editor,
+          process.platform === "darwin" ? "z" : "y",
+          process.platform === "darwin",
+        );
         await editor.execute((element) => element.focus());
         await editor.addValue("Q*");
         await waitForSource(
@@ -7216,7 +7237,11 @@ describe("Native Tauri workflows", () => {
         await waitForSource(editor, item.text);
         const firstUndoSelection = await copyEditorClipboard(editor);
         assert.equal(firstUndoSelection.plain, "ABCD");
-        await dispatchEditorShortcut(editor, "y");
+        await dispatchEditorShortcut(
+          editor,
+          process.platform === "darwin" ? "z" : "y",
+          process.platform === "darwin",
+        );
         await exactButton("混合").then((button) => button.click());
         // The embedded driver focuses and execCommand-inserts in one script.
         // Return focus in its own event before sending the next input.
