@@ -205,7 +205,9 @@ async function inspectPdf(bytes: Uint8Array) {
         text: textItems
           .map((item) => item.str)
           .join("")
-          .normalize("NFKC"),
+          .normalize("NFKC")
+          .replaceAll("\u2EDA", "页")
+          .replaceAll("\u2ED3", "长"),
         items: textItems,
         links,
       });

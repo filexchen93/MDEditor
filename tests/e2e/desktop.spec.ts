@@ -11380,6 +11380,8 @@ test.describe("table resizing", () => {
     await page.keyboard.press("Enter");
     await dimensions(dialog, "4", "2");
     await dialog.getByRole("button", { name: "调整表格", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(editor).toBeFocused();
     const expanded = await readEditorSource(editor);
     expect(expanded).not.toBe(original);
     await page.keyboard.insertText("新");
