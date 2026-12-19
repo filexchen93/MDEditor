@@ -185,6 +185,7 @@ export async function printSafeHtml(html: string): Promise<void> {
   const cleanup = () => {
     window.clearTimeout(cleanupTimeout);
     frame.contentWindow?.removeEventListener("afterprint", cleanup);
+    frame.removeEventListener("afterprint", cleanup);
     frame.remove();
   };
   try {
@@ -210,6 +211,9 @@ export async function printSafeHtml(html: string): Promise<void> {
       ]),
     );
     printWindow.addEventListener("afterprint", cleanup, { once: true });
+    // WebKit suppresses event listeners on script-disabled sandboxed windows;
+    // also listen on the parent-owned iframe element.
+    frame.addEventListener("afterprint", cleanup, { once: true });
     cleanupTimeout = window.setTimeout(cleanup, 60_000);
     printWindow.focus();
     printWindow.print();

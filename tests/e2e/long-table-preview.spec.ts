@@ -34,12 +34,12 @@ async function start(page: Page, text: string) {
   await page.goto("/");
   await page.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(page).fill(text);
-  await editor(page).press("Control+Home");
+  await editor(page).press("ControlOrMeta+Home");
   await page.getByRole("radio", { name: "混合", exact: true }).click();
 }
 async function canonical(page: Page) {
   await page.getByRole("radio", { name: "源码", exact: true }).click();
-  await editor(page).press("Control+a");
+  await editor(page).press("ControlOrMeta+a");
   return editor(page).evaluate((element) => {
     const data = new DataTransfer();
     element.dispatchEvent(
@@ -79,19 +79,19 @@ for (const [rows, prefix] of [
         "data-md-source-block",
         owned.replace(`| v${row} |`, "| 修改🙂 |"),
       );
-      await page.keyboard.press("Control+z");
+      await page.keyboard.press("ControlOrMeta+z");
       await expect(input).toBeFocused();
       await expect(input).toHaveValue(`v${row}`);
       await expect(input).toHaveAttribute("data-row", String(row));
       await expect(input).toBeInViewport({ ratio: 1 });
       await expect(table).toHaveAttribute("data-md-source-block", owned);
-      await page.keyboard.press("Control+Shift+z");
+      await page.keyboard.press("ControlOrMeta+Shift+z");
       await expect(input).toHaveValue("修改🙂");
-      await page.keyboard.press("Control+z");
+      await page.keyboard.press("ControlOrMeta+z");
       await expect(input).toHaveValue(`v${row}`);
     }
     await page.screenshot({ path: info.outputPath("last-row-restored.png") });
-    await editor(page).press("Control+End");
+    await editor(page).press("ControlOrMeta+End");
     const after = editor(page)
       .locator(".cm-line")
       .filter({ hasText: /^After$/u });
@@ -104,7 +104,7 @@ for (const [rows, prefix] of [
     expect(gap).toBeLessThan(80);
     await page.screenshot({ path: info.outputPath("table-ending.png") });
     expect(await canonical(page)).toBe(original);
-    await editor(page).press("Control+Home");
+    await editor(page).press("ControlOrMeta+Home");
     await page.getByRole("radio", { name: "混合", exact: true }).click();
     await expect(groups(page)).toHaveCount(1);
     await expect(groups(page).locator("tbody tr")).toHaveCount(rows);
@@ -134,13 +134,13 @@ for (const rectangle of [false, true])
     await expect(first).toHaveCount(1);
     await first.locator('td[data-row="90"][data-column="1"]').click();
     if (rectangle) {
-      await page.keyboard.press("Control+l");
+      await page.keyboard.press("ControlOrMeta+l");
       await first.getByRole("button", { name: "清空所选单元格" }).click();
     } else await first.getByRole("textbox").fill("修改🙂");
-    await editor(page).press("Control+End");
+    await editor(page).press("ControlOrMeta+End");
     await last.getByRole("cell", { name: "destination1", exact: true }).click();
     await expect(last.getByRole("textbox")).toBeFocused();
-    await page.keyboard.press("Control+z");
+    await page.keyboard.press("ControlOrMeta+z");
     await expect(
       first.locator('td[data-row="90"][data-column="1"]'),
     ).toBeInViewport({ ratio: 1 });

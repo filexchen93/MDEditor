@@ -13,7 +13,7 @@ declare global {
 const editor = (page: Page) =>
   page.getByRole("textbox", { name: "Markdown 源码编辑器" });
 async function source(page: Page) {
-  await editor(page).press("Control+a");
+  await editor(page).press("ControlOrMeta+a");
   return editor(page).evaluate((element) => {
     const data = new DataTransfer();
     element.dispatchEvent(

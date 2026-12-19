@@ -32,13 +32,14 @@ async function start(
   mac = false,
   word = "target",
 ) {
-  if (mac)
-    await page.addInitScript(() =>
+  await page.addInitScript(
+    (platform) =>
       Object.defineProperty(navigator, "platform", {
         configurable: true,
-        value: "MacIntel",
+        value: platform,
       }),
-    );
+    mac ? "MacIntel" : "Win32",
+  );
   await page.goto("/");
   await page.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(page).fill(text);
@@ -258,6 +259,12 @@ test("word deletion keeps readonly source and disables its palette entry", async
 }) => {
   const original = plain + "\r只读";
   await readonlyWorkspace(page, original);
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, "platform", {
+      configurable: true,
+      value: "Win32",
+    }),
+  );
   await page.goto("/");
   await page.getByRole("radio", { name: "源码", exact: true }).click();
   await expect(editor(page)).toHaveAttribute("contenteditable", "false");

@@ -8,7 +8,7 @@ const editor = (page: Page) =>
   page.getByRole("textbox", { name: "Markdown 源码编辑器" });
 async function sourceHash(page: Page) {
   await page.getByRole("radio", { name: "源码", exact: true }).click();
-  await editor(page).press("Control+a");
+  await editor(page).press("ControlOrMeta+a");
   return hash(
     await editor(page).evaluate((element) => {
       const data = new DataTransfer();
@@ -78,10 +78,10 @@ for (const mib of [1, 10])
         prefix.length + scenario.tail.length + 1,
       ]).toContain(text?.length);
       expect(await sourceHash(page)).toBe(hash(source));
-      await editor(page).press("Control+End");
+      await editor(page).press("ControlOrMeta+End");
       await page.keyboard.insertText("续🙂");
       expect(await sourceHash(page)).toBe(hash(source + "续🙂"));
-      await editor(page).press("Control+z");
+      await editor(page).press("ControlOrMeta+z");
       expect(await sourceHash(page)).toBe(hash(source));
     });
 

@@ -2,11 +2,19 @@ import { expect, test, type Page } from "@playwright/test";
 const original = "x^2\n\n中文🙂 尾段";
 const editor = (p: Page) =>
   p.getByRole("textbox", { name: "Markdown 源码编辑器" });
-async function start(p: Page, layout = "混合") {
+async function start(p: Page, layout = "混合", mac = false) {
+  await p.addInitScript(
+    (platform) =>
+      Object.defineProperty(navigator, "platform", {
+        configurable: true,
+        value: platform,
+      }),
+    mac ? "MacIntel" : "Win32",
+  );
   await p.goto("/");
   await p.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(p).fill(original);
-  await editor(p).press("Control+Home");
+  await editor(p).press(mac ? "Meta+Home" : "Control+Home");
   for (let n = 0; n < 3; n++) await editor(p).press("Shift+ArrowRight");
   await p.getByRole("radio", { name: layout, exact: true }).click();
 }
@@ -253,13 +261,7 @@ for (const [key, code, command] of [
   ["∫", "KeyB", "mathBlock"],
 ])
   test(`Mac Option ${command} platform simulation`, async ({ page }) => {
-    await page.addInitScript(() =>
-      Object.defineProperty(navigator, "platform", {
-        value: "MacIntel",
-        configurable: true,
-      }),
-    );
-    await start(page);
+    await start(page, "混合", true);
     await editor(page).evaluate(
       (el, { key, code }) =>
         el.dispatchEvent(

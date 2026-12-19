@@ -26,7 +26,7 @@ const editor = (page: Page) =>
 const reopenButton = (page: Page) =>
   page.locator('[data-shortcut-action="reopenClosedFile"]');
 async function source(page: Page) {
-  await editor(page).press("Control+a");
+  await editor(page).press("ControlOrMeta+a");
   return editor(page).evaluate((element) => {
     const data = new DataTransfer();
     element.dispatchEvent(
@@ -186,7 +186,7 @@ async function invokeReopen(
   page: Page,
   entry: "menu" | "palette" | "shortcut",
 ) {
-  if (entry === "shortcut") return page.keyboard.press("Control+Shift+t");
+  if (entry === "shortcut") return page.keyboard.press("ControlOrMeta+Shift+t");
   if (entry === "menu") {
     await page.locator(".file-menu > summary").click();
     return reopenButton(page).click();
@@ -293,7 +293,7 @@ test("closing an untitled draft does not expose discarded draft text in history"
     .click();
   await expect(page.getByRole("tab")).toHaveCount(0);
   await expect(reopenButton(page)).toBeDisabled();
-  await page.keyboard.press("Control+Shift+t");
+  await page.keyboard.press("ControlOrMeta+Shift+t");
   expect(await readCount(page)).toBe(0);
 });
 
@@ -343,7 +343,7 @@ test("repeated requests during a pending read perform only one disk read", async
   await page.evaluate(() => (window.reopenScenario.holdOpen = true));
   await invokeReopen(page, "shortcut");
   await expect.poll(() => readCount(page)).toBe(1);
-  await page.keyboard.press("Control+Shift+t");
+  await page.keyboard.press("ControlOrMeta+Shift+t");
   await expect(reopenButton(page)).toBeDisabled();
   expect(await readCount(page)).toBe(1);
   await page.evaluate(() => window.reopenScenario.finishOpen());
@@ -407,7 +407,7 @@ test("modal dialog keeps reopen shortcut from changing documents", async ({
   await close(page);
   await page.getByRole("button", { name: "命令", exact: true }).click();
   const palette = page.getByRole("dialog", { name: "命令面板" });
-  await page.keyboard.press("Control+Shift+t");
+  await page.keyboard.press("ControlOrMeta+Shift+t");
   await expect(palette).toBeVisible();
   expect(await readCount(page)).toBe(0);
   await page.keyboard.press("Escape");
@@ -464,10 +464,10 @@ test("saved custom shortcut replaces the default reopen chord", async ({
   ).toBeEnabled();
   await open(page);
   await close(page);
-  await page.keyboard.press("Control+Shift+t");
+  await page.keyboard.press("ControlOrMeta+Shift+t");
   expect(await readCount(page)).toBe(0);
   await expect(reopenButton(page)).toBeEnabled();
-  await page.keyboard.press("Control+Alt+t");
+  await page.keyboard.press("ControlOrMeta+Alt+t");
   await expect.poll(() => readCount(page)).toBe(1);
   await expect.poll(() => source(page)).toBe("# 甲🙂\n\n磁盘原文");
 });

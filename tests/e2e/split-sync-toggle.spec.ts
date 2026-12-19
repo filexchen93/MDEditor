@@ -28,7 +28,7 @@ async function start(page: Page) {
   await page.goto("/");
   await page.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(page).fill(original);
-  await editor(page).press("Control+Home");
+  await editor(page).press("ControlOrMeta+Home");
   await page.getByRole("radio", { name: "双栏", exact: true }).click();
   await expect(
     page
@@ -125,7 +125,7 @@ async function disableDuringReconnect(page: Page) {
 }
 async function source(page: Page) {
   await page.getByRole("radio", { name: "源码", exact: true }).click();
-  await editor(page).press("Control+a");
+  await editor(page).press("ControlOrMeta+a");
   return editor(page).evaluate((element) => {
     const data = new DataTransfer();
     element.dispatchEvent(

@@ -142,11 +142,13 @@ for (const mode of ["源码", "混合", "双栏"])
             if (!(content instanceof HTMLElement))
               throw new Error("Active editor missing");
             content.focus();
+            const apple = /Mac|iPhone|iPad|iPod/u.test(navigator.platform);
             content.dispatchEvent(
               new KeyboardEvent("keydown", {
-                key: "Home",
-                code: "Home",
-                ctrlKey: true,
+                key: apple ? "ArrowUp" : "Home",
+                code: apple ? "ArrowUp" : "Home",
+                ctrlKey: !apple,
+                metaKey: apple,
                 bubbles: true,
                 cancelable: true,
               }),
@@ -154,8 +156,9 @@ for (const mode of ["源码", "混合", "双栏"])
             if (intent === "selection")
               content.dispatchEvent(
                 new KeyboardEvent("keydown", {
-                  key: "End",
-                  code: "End",
+                  key: apple ? "ArrowRight" : "End",
+                  code: apple ? "ArrowRight" : "End",
+                  metaKey: apple,
                   shiftKey: true,
                   bubbles: true,
                   cancelable: true,

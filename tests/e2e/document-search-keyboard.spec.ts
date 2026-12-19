@@ -624,7 +624,7 @@ test("the search commands expose F3 bindings and reuse the case filter", async (
     Object.defineProperty(navigator, "platform", { get: () => "Win32" });
   });
   await start(page, "源码", "OLD 中文 Old 随后 old 再次 old");
-  await editor(page).press("ControlOrMeta+f");
+  await editor(page).press("Control+f");
   await find(page).fill("old");
   const next = page.getByRole("button", { name: "下一个", exact: true });
   await expect(next).toHaveAttribute("aria-keyshortcuts", "F3 Control+G");
@@ -651,12 +651,12 @@ test("F3 uses the last query in a new tab while the search panel is closed", asy
     Object.defineProperty(navigator, "platform", { get: () => "Win32" });
   });
   await start(page, "源码", caseVariants);
-  await editor(page).press("ControlOrMeta+f");
+  await editor(page).press("Control+f");
   await find(page).fill("old");
   await find(page).press("Escape");
-  await editor(page).press("ControlOrMeta+n");
+  await editor(page).press("Control+n");
   await editor(page).fill("第二篇 OLD 和 old");
-  await editor(page).press("ControlOrMeta+Home");
+  await editor(page).press("Control+Home");
   await editor(page).press("F3");
   await expect(find(page)).toHaveCount(0);
   await expect(editor(page)).toBeFocused();

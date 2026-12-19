@@ -49,7 +49,10 @@ jobs:
         if: runner.os == 'Linux'
         run: pnpm exec playwright install-deps chromium
       - run: pnpm exec playwright install chromium
+      - run: pnpm build
       - run: pnpm test:e2e
+        env:
+          PLAYWRIGHT_BUILT_SERVER: "1"
 
   rust:
     name: Rust / ${{ matrix.os }}

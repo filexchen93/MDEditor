@@ -259,17 +259,21 @@ test("a source Home command takes priority over a pending preview jump", async (
           ".editor-document-host:not([hidden]) .cm-content",
         )!;
         content.focus();
+        const apple = /Mac|iPhone|iPad|iPod/u.test(navigator.platform);
+        const key = apple ? "ArrowUp" : "Home";
+        const keyCode = apple ? 38 : 36;
         for (const type of ["keydown", "keyup"]) {
           const event = new KeyboardEvent(type, {
-            key: "Home",
-            code: "Home",
-            ctrlKey: true,
+            key,
+            code: key,
+            ctrlKey: !apple,
+            metaKey: apple,
             bubbles: true,
             cancelable: true,
           });
           Object.defineProperties(event, {
-            keyCode: { value: 36 },
-            which: { value: 36 },
+            keyCode: { value: keyCode },
+            which: { value: keyCode },
           });
           content.dispatchEvent(event);
         }
@@ -333,17 +337,21 @@ test("Home after a layout change takes priority over its saved reading position"
       ".editor-document-host:not([hidden]) .cm-content",
     )!;
     content.focus();
+    const apple = /Mac|iPhone|iPad|iPod/u.test(navigator.platform);
+    const key = apple ? "ArrowUp" : "Home";
+    const keyCode = apple ? 38 : 36;
     for (const type of ["keydown", "keyup"]) {
       const event = new KeyboardEvent(type, {
-        key: "Home",
-        code: "Home",
-        ctrlKey: true,
+        key,
+        code: key,
+        ctrlKey: !apple,
+        metaKey: apple,
         bubbles: true,
         cancelable: true,
       });
       Object.defineProperties(event, {
-        keyCode: { value: 36 },
-        which: { value: 36 },
+        keyCode: { value: keyCode },
+        which: { value: keyCode },
       });
       content.dispatchEvent(event);
     }

@@ -148,17 +148,17 @@ test("opens from the keyboard and returns focus on toggle or escape", async ({
 }) => {
   await page.goto("/");
   await editor(page).fill("Current draft");
-  await page.keyboard.press("Control+p");
+  await page.keyboard.press("ControlOrMeta+p");
   const search = quickOpen(page).getByRole("combobox", { name: "搜索文件" });
   await expect(search).toBeFocused();
   await search.fill("no-result");
   await expect(quickOpen(page).getByRole("status")).toHaveText(
     "没有匹配的文件。",
   );
-  await page.keyboard.press("Control+p");
+  await page.keyboard.press("ControlOrMeta+p");
   await expect(quickOpen(page)).toHaveCount(0);
   await expect(editor(page)).toBeFocused();
-  await page.keyboard.press("Control+p");
+  await page.keyboard.press("ControlOrMeta+p");
   await expect(search).toHaveValue("");
   await search.press("Escape");
   await expect(editor(page)).toBeFocused();
@@ -170,7 +170,7 @@ test("searches recent files without a workspace and activates an edited tab with
 }) => {
   await installFiles(page, false);
   await editor(page).fill("Unsaved draft");
-  await page.keyboard.press("Control+p");
+  await page.keyboard.press("ControlOrMeta+p");
   await expect(
     quickOpen(page).getByRole("option", { name: "草稿.md" }),
   ).toHaveCount(1);
@@ -181,7 +181,7 @@ test("searches recent files without a workspace and activates an edited tab with
   ).toBeVisible();
   await search.press("Enter");
   await expect(editor(page)).toHaveText("Recent file from disk");
-  await page.keyboard.press("Control+p");
+  await page.keyboard.press("ControlOrMeta+p");
   await search.fill("草稿");
   await search.press("Enter");
   await expect(editor(page)).toHaveText("Unsaved draft");
@@ -233,7 +233,7 @@ test("works from the command palette at narrow width and guards composing Enter"
     .getByRole("button", { name: "新建" })
     .click();
   await editor(page).fill("Two");
-  await page.keyboard.press("Control+Shift+p");
+  await page.keyboard.press("ControlOrMeta+Shift+p");
   const palette = page.getByRole("dialog", { name: "命令面板" });
   await palette.getByRole("combobox").fill("快速打开");
   await palette.getByRole("option", { name: "文件：快速打开" }).click();
@@ -268,11 +268,11 @@ test("keeps an existing outline binding while letting quick open use a custom ke
   });
   await page.goto("/");
   await editor(page).fill("# Outline");
-  await page.keyboard.press("Control+Shift+o");
+  await page.keyboard.press("ControlOrMeta+Shift+o");
   await expect(
     page.getByRole("navigation", { name: "文档大纲" }),
   ).toBeVisible();
-  await page.keyboard.press("Control+Alt+p");
+  await page.keyboard.press("ControlOrMeta+Alt+p");
   await expect(quickOpen(page).getByRole("combobox")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(

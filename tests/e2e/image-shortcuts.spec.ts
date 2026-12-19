@@ -31,6 +31,12 @@ for (const layout of ["源码", "混合", "双栏"]) {
   test(`image shortcut inserts over the selection and keeps separate undo in ${layout}`, async ({
     page,
   }) => {
+    await page.addInitScript(() =>
+      Object.defineProperty(navigator, "platform", {
+        configurable: true,
+        value: "Win32",
+      }),
+    );
     const text = "图文🙂\n\n尾段🙂\n";
     await start(page, text, layout, 0, 3);
     await editor(page).press("Control+Shift+i");
@@ -50,6 +56,12 @@ for (const layout of ["源码", "混合", "双栏"]) {
   test(`image shortcut edits the existing image and cancels back to its selection in ${layout}`, async ({
     page,
   }, info) => {
+    await page.addInitScript(() =>
+      Object.defineProperty(navigator, "platform", {
+        configurable: true,
+        value: "Win32",
+      }),
+    );
     await start(page, original, layout, 2, 3);
     await editor(page).press("Control+Shift+i");
     const dialog = page.getByRole("dialog", { name: "图片操作" });
@@ -133,6 +145,12 @@ for (const platform of ["Win32", "MacIntel"])
 test("image shortcut respects composition, repeat and dialog input boundaries", async ({
   page,
 }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, "platform", {
+      configurable: true,
+      value: "Win32",
+    }),
+  );
   await start(page, original, "源码", 2, 3);
   const dialog = page.getByRole("dialog", { name: "图片操作" });
   for (const guards of [

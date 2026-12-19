@@ -15,6 +15,11 @@ import {
   previewCodeWrappingCss,
 } from "./preview-code-lines.js";
 
+const usesWebKitSandboxedEvents =
+  typeof navigator !== "undefined" &&
+  /AppleWebKit/u.test(navigator.userAgent) &&
+  !/Chrome|Chromium|Edg/u.test(navigator.userAgent);
+
 interface SplitPreviewProps {
   readonly html: string;
   readonly onViewKey: (event: KeyboardEvent, fromPreview: boolean) => boolean;
@@ -244,6 +249,7 @@ p + p,
         iframe.clientHeight > 0 &&
         scroller.clientHeight > 0;
       let expectedPreviewTop: number | null = null;
+      let observedPreviewTop = scroller.scrollTop;
       let expectedEditorAnchor: SourceScrollAnchor | null = null;
       let syncingEditor = false;
       let resizing = false;
@@ -333,6 +339,7 @@ p + p,
             : mappedTop;
         scroller.scrollTop = top;
         expectedPreviewTop = scroller.scrollTop;
+        observedPreviewTop = scroller.scrollTop;
         positions.set(
           documentId,
           top === mappedTop
@@ -392,6 +399,7 @@ p + p,
       };
       const fromPreview = () => {
         if (!isLive()) return;
+        observedPreviewTop = scroller.scrollTop;
         if (
           expectedPreviewTop !== null &&
           Math.abs(scroller.scrollTop - expectedPreviewTop) < 2
@@ -438,6 +446,7 @@ p + p,
         driver = "preview";
         if (fragment === "") scroller.scrollTop = 0;
         else target?.scrollIntoView({ block: "start", inline: "nearest" });
+        observedPreviewTop = scroller.scrollTop;
         if (target !== null) {
           if (!target.hasAttribute("tabindex")) {
             target.setAttribute("tabindex", "-1");
@@ -454,6 +463,19 @@ p + p,
       };
       const disposeHandlers = connectHandlers(navigateFragment, readingAnchor);
       doc.addEventListener("scroll", fromPreview, { passive: true });
+      // WebKit suppresses event listeners attached inside script-disabled
+      // sandboxed iframes; observe scrollTop from the parent context so
+      // preview-to-editor sync works on WKWebView and WebKitGTK without
+      // adding allow-scripts.
+      const scrollPoll = usesWebKitSandboxedEvents
+        ? window.setInterval(() => {
+            if (!isLive()) return;
+            const top = scroller.scrollTop;
+            if (Math.abs(top - observedPreviewTop) < 1) return;
+            observedPreviewTop = top;
+            fromPreview();
+          }, 50)
+        : 0;
       sourceEditor.setScrollListener(fromEditor);
       if (preserveIndependentPosition && isLive()) {
         // A later scroll can arrive after cleanup but before reconnection.
@@ -518,6 +540,7 @@ p + p,
         disposeCodeLineNumbers?.();
         disposeCodeCopy();
         cancelAnimationFrame(animation);
+        window.clearInterval(scrollPoll);
         resize.disconnect();
         doc.removeEventListener("scroll", fromPreview);
         disposeHandlers();

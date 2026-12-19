@@ -7,7 +7,7 @@ const editor = (page: Page) =>
   page.getByRole("textbox", { name: "Markdown 源码编辑器" });
 async function source(page: Page) {
   await page.getByRole("radio", { name: "源码", exact: true }).click();
-  await editor(page).press("Control+a");
+  await editor(page).press("ControlOrMeta+a");
   return copy(page);
 }
 async function copy(page: Page) {
@@ -27,7 +27,7 @@ async function start(page: Page, text: string, mode: string) {
   await page.goto("/");
   await page.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(page).fill(text);
-  await editor(page).press("Control+Home");
+  await editor(page).press("ControlOrMeta+Home");
   for (let i = 0; i < text.indexOf("target") + 2; i++)
     await editor(page).press("ArrowRight");
   await page.getByRole("radio", { name: mode, exact: true }).click();
@@ -100,13 +100,13 @@ for (const mode of ["源码", "混合", "双栏"])
           expected.slice(0, position) + "追加" + expected.slice(position);
         await page.keyboard.insertText("追加");
         expect(await source(page)).toBe(typed);
-        await editor(page).press("Control+z");
+        await editor(page).press("ControlOrMeta+z");
         expect(await source(page)).toBe(expected);
-        await editor(page).press("Control+z");
+        await editor(page).press("ControlOrMeta+z");
         expect(await source(page)).toBe(original);
-        await editor(page).press("Control+Shift+z");
+        await editor(page).press("ControlOrMeta+Shift+z");
         expect(await source(page)).toBe(expected);
-        await editor(page).press("Control+Shift+z");
+        await editor(page).press("ControlOrMeta+Shift+z");
         expect(await source(page)).toBe(typed);
       });
 for (const mode of ["源码", "混合", "双栏"])
@@ -121,7 +121,7 @@ for (const mode of ["源码", "混合", "双栏"])
       if (label === "删除当前单词") {
         const next = await source(page);
         expect(next).not.toContain("target");
-        await editor(page).press("Control+z");
+        await editor(page).press("ControlOrMeta+z");
       } else {
         const selected = await editor(page).evaluate((element) => {
           const data = new DataTransfer();
@@ -151,7 +151,7 @@ for (const entry of ["palette", "toolbar"])
       const original =
         "Before\n\n| H | K |\n| --- | --- |\n| target | kept |\n\nAfter";
       await start(page, original, "源码");
-      await editor(page).press("Control+End");
+      await editor(page).press("ControlOrMeta+End");
       await page.getByRole("radio", { name: "混合", exact: true }).click();
       const table = page.getByRole("group", {
         name: "Markdown 表格",
@@ -165,9 +165,9 @@ for (const entry of ["palette", "toolbar"])
       await invoke(page, entry, "删除段落/块");
       await expect(editor(page)).toBeFocused();
       expect(await source(page)).toBe("Before\n\nAfter");
-      await editor(page).press("Control+z");
+      await editor(page).press("ControlOrMeta+z");
       expect(await source(page)).toBe(original);
-      await editor(page).press("Control+Shift+z");
+      await editor(page).press("ControlOrMeta+Shift+z");
       expect(await source(page)).toBe("Before\n\nAfter");
     });
 
@@ -260,7 +260,7 @@ for (const later of ["complete", "mode-cycle"])
     await expect(
       page.locator('.editor-toolbar button[aria-label="删除段落/块"]'),
     ).toBeEnabled();
-    await editor(page).press("Control+a");
+    await editor(page).press("ControlOrMeta+a");
     const beforeLater = await editor(page).evaluate(
       (element, { original, later }) => {
         const data = new DataTransfer();
@@ -306,7 +306,7 @@ for (const later of ["complete", "mode-cycle"])
     if (later === "complete") {
       await expect.poll(() => copy(page)).not.toContain("target");
       expect(await source(page)).toBe(original.slice(0, -7));
-      await editor(page).press("Control+z");
+      await editor(page).press("ControlOrMeta+z");
       expect(await source(page)).toBe(original);
     } else {
       await page.waitForTimeout(1000);

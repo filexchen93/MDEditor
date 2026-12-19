@@ -6,13 +6,14 @@ const editor = (page: Page) =>
 const text = "Before\n\nTarget 中文🙂 value\n\nAfter";
 const styled = "Before\n\nprefix **styled value** suffix\n\nAfter";
 async function start(page: Page, mode: string, content: string, mac = false) {
-  if (mac)
-    await page.addInitScript(() =>
+  await page.addInitScript(
+    (platform) =>
       Object.defineProperty(navigator, "platform", {
         configurable: true,
-        value: "MacIntel",
+        value: platform,
       }),
-    );
+    mac ? "MacIntel" : "Win32",
+  );
   await page.goto("/");
   await page.locator("details.file-menu > summary").click();
   await page

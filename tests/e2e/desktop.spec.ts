@@ -6366,7 +6366,7 @@ for (const mode of ["源码", "混合"])
           else await cell.click();
         } else {
           await editor.focus();
-          await page.keyboard.press("Control+Home");
+          await page.keyboard.press("ControlOrMeta+Home");
           for (let i = 0; i < source.indexOf(needle) + 1; i++)
             await page.keyboard.press("ArrowRight");
         }
@@ -6416,9 +6416,9 @@ for (const mode of ["源码", "混合"])
       await expect(page.getByRole("status")).toContainText("下方插入行");
       await page.getByRole("radio", { name: "源码", exact: true }).click();
       await editor.focus();
-      await page.keyboard.press("Control+z");
+      await page.keyboard.press("ControlOrMeta+z");
       await expect.poll(() => readEditorSource(editor)).toBe(source);
-      await editor.press("Control+Home");
+      await editor.press("ControlOrMeta+Home");
       await expect(tableSummary).toHaveAttribute("aria-disabled", "true");
       await expect(tableMenu).not.toHaveAttribute("open", "");
     });

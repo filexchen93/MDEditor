@@ -244,10 +244,12 @@ for (const key of ["=", "-"])
             `[data-format-command="${command}"]`,
           ) as HTMLButtonElement
         ).disabled;
+        const apple = /Mac|iPhone|iPad|iPod/u.test(navigator.platform);
         const event = new KeyboardEvent("keydown", {
           key,
           code: key === "=" ? "Equal" : "Minus",
-          ctrlKey: true,
+          ctrlKey: !apple,
+          metaKey: apple,
           bubbles: true,
           cancelable: true,
         });

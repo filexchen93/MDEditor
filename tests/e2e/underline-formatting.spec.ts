@@ -7,14 +7,14 @@ async function start(p: Page, layout = "混合") {
   await p.goto("/");
   await p.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(p).fill(original);
-  await editor(p).press("Control+Home");
+  await editor(p).press("ControlOrMeta+Home");
   for (let n = 0; n < 4; n++) await editor(p).press("ArrowRight");
   for (let n = 0; n < 5; n++) await editor(p).press("Shift+ArrowRight");
   await p.getByRole("radio", { name: layout, exact: true }).click();
 }
 async function source(p: Page) {
   await p.getByRole("radio", { name: "源码", exact: true }).click();
-  await editor(p).press("Control+a");
+  await editor(p).press("ControlOrMeta+a");
   return editor(p).evaluate((el) => {
     const data = new DataTransfer();
     el.dispatchEvent(
@@ -32,7 +32,7 @@ for (const layout of ["源码", "混合", "双栏"])
     page,
   }) => {
     await start(page, layout);
-    await editor(page).press("Control+u");
+    await editor(page).press("ControlOrMeta+u");
     await expect(editor(page)).toBeFocused();
     expect(
       await editor(page).evaluate((el) =>
@@ -41,9 +41,9 @@ for (const layout of ["源码", "混合", "双栏"])
     ).toBe("value");
     await page.keyboard.insertText("新🙂");
     expect(await source(page)).toBe("中文🙂 <u>新🙂</u>\n\n尾段");
-    await editor(page).press("Control+z");
+    await editor(page).press("ControlOrMeta+z");
     expect(await source(page)).toBe("中文🙂 <u>value</u>\n\n尾段");
-    await editor(page).press("Control+z");
+    await editor(page).press("ControlOrMeta+z");
     expect(await source(page)).toBe(original);
   });
 for (const width of [420, 1280])
@@ -79,9 +79,9 @@ test("underline caret intent and clear formatting resume ordinary typing", async
 }) => {
   await start(page);
   await editor(page).press("ArrowRight");
-  await editor(page).press("Control+u");
+  await editor(page).press("ControlOrMeta+u");
   await page.keyboard.insertText("新🙂");
-  await editor(page).press("Control+\\");
+  await editor(page).press("ControlOrMeta+\\");
   await page.keyboard.insertText("尾");
   expect(await source(page)).toBe("中文🙂 value<u>新🙂</u>尾\n\n尾段");
 });
@@ -96,27 +96,31 @@ test("underline in an active cell preserves a backward partial selection", async
   await page.getByRole("radio", { name: "混合", exact: true }).click();
   await page.getByRole("cell", { name: "中文 value", exact: true }).click();
   const input = page.locator(".cm-md-cell-input");
-  await input.press("Control+End");
+  await input.press(
+    process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
+  );
   for (let n = 0; n < 3; n++) await input.press("Shift+ArrowLeft");
-  await input.press("Control+u");
+  await input.press("ControlOrMeta+u");
   await expect(input).toBeFocused();
   await page.keyboard.insertText("新🙂");
   await input.press("Escape");
   expect(await source(page)).toBe(
     text.replace("中文 value", "中文 va<u>新🙂</u>"),
   );
-  await editor(page).press("Control+z");
-  await editor(page).press("Control+z");
+  await editor(page).press("ControlOrMeta+z");
+  await editor(page).press("ControlOrMeta+z");
   expect(await source(page)).toBe(text);
 });
 for (const kind of ["composing", "boundary229", "repeat"])
   test(`underline preserves ${kind}`, async ({ page }) => {
     await start(page);
     const prevented = await editor(page).evaluate((el, kind) => {
+      const apple = /Mac|iPhone|iPad|iPod/u.test(navigator.platform);
       const e = new KeyboardEvent("keydown", {
         key: "u",
         code: "KeyU",
-        ctrlKey: true,
+        ctrlKey: !apple,
+        metaKey: apple,
         isComposing: kind === "composing",
         keyCode: kind === "boundary229" ? 229 : 85,
         repeat: kind === "repeat",

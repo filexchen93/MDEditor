@@ -4,7 +4,7 @@ const editor = (page: Page) =>
   page.getByRole("textbox", { name: "Markdown 源码编辑器" });
 async function source(page: Page) {
   await page.getByRole("radio", { name: "源码", exact: true }).click();
-  await editor(page).press("Control+a");
+  await editor(page).press("ControlOrMeta+a");
   return editor(page).evaluate((el) => {
     const data = new DataTransfer();
     el.dispatchEvent(
@@ -26,7 +26,7 @@ for (const mib of [1, 10])
       await page.goto("/");
       await page.getByRole("radio", { name: "源码", exact: true }).click();
       await editor(page).fill(text);
-      await editor(page).press("Control+End");
+      await editor(page).press("ControlOrMeta+End");
       await page.getByRole("radio", { name: layout, exact: true }).click();
       await editor(page).press("Shift+ArrowLeft");
       expect(
@@ -37,9 +37,9 @@ for (const mib of [1, 10])
       await page.keyboard.insertText("b");
       const typed = text.slice(0, -1) + "b";
       expect(await source(page)).toBe(typed);
-      await editor(page).press("Control+End");
+      await editor(page).press("ControlOrMeta+End");
       await editor(page).press("Shift+ArrowLeft");
-      await editor(page).press("Control+b");
+      await editor(page).press("ControlOrMeta+b");
       const formatted = text.slice(0, -1) + "**b**";
       expect(await source(page)).toBe(formatted);
       await page.getByRole("radio", { name: "双栏", exact: true }).click();
@@ -54,8 +54,8 @@ for (const mib of [1, 10])
           .frameLocator('iframe[title="Markdown 实时预览"]')
           .locator("strong"),
       ).toHaveText("b");
-      await editor(page).press("Control+z");
+      await editor(page).press("ControlOrMeta+z");
       expect(await source(page)).toBe(typed);
-      await editor(page).press("Control+z");
+      await editor(page).press("ControlOrMeta+z");
       expect(await source(page)).toBe(text);
     });

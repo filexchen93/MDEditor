@@ -16,13 +16,14 @@ test.beforeEach(({ page }) => {
 test.afterEach(({ page }) => expect(errors.get(page)).toEqual([]));
 
 async function start(page: Page, text = original, mac = false) {
-  if (mac)
-    await page.addInitScript(() =>
+  await page.addInitScript(
+    (platform) =>
       Object.defineProperty(navigator, "platform", {
         configurable: true,
-        value: "MacIntel",
+        value: platform,
       }),
-    );
+    mac ? "MacIntel" : "Win32",
+  );
   await page.goto("/");
   await page.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(page).fill(text);
@@ -63,6 +64,12 @@ for (const tall of [false, true])
           "\n\nAfter\n\n" +
           "Gap\n\n".repeat(100) +
           "| Later | R |\n| --- | --- |\n| destination | keep |\n\nEnd",
+      );
+      await page.addInitScript(() =>
+        Object.defineProperty(navigator, "platform", {
+          configurable: true,
+          value: "Win32",
+        }),
       );
       await page.goto("/");
       await page.getByRole("radio", { name: "源码", exact: true }).click();

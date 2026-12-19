@@ -7,10 +7,16 @@ const editor = (page: Page) =>
 const table = (page: Page) =>
   page.getByRole("group", { name: "Markdown 表格" });
 const errors = new WeakMap<Page, string[]>();
-test.beforeEach(({ page }) => {
+test.beforeEach(async ({ page }) => {
   const list: string[] = [];
   errors.set(page, list);
   page.on("pageerror", (error) => list.push(error.stack ?? String(error)));
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, "platform", {
+      configurable: true,
+      value: "Win32",
+    }),
+  );
 });
 test.afterEach(({ page }) => expect(errors.get(page)).toEqual([]));
 async function start(page: Page, mode: string, text = original) {

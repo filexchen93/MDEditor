@@ -13,7 +13,10 @@ async function start(page: Page) {
   await page.goto("/");
   await page.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(page).fill(source);
-  await editor(page).press("ControlOrMeta+Home");
+  const apple = await page.evaluate(() =>
+    /Mac|iPhone|iPad|iPod/u.test(navigator.platform),
+  );
+  await editor(page).press(apple ? "Meta+Home" : "Control+Home");
 }
 
 async function active(page: Page, enabled: boolean) {
@@ -89,6 +92,12 @@ test("fullscreen supports the palette, dismissals outside the app and a macOS ch
 test("fullscreen F11 works while reading the split preview and ignores composing keys", async ({
   page,
 }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, "platform", {
+      configurable: true,
+      get: () => "Win32",
+    }),
+  );
   await start(page);
   await editor(page).evaluate((node) => {
     node.dispatchEvent(

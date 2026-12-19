@@ -18,13 +18,14 @@ const editor = (page: Page) =>
 const table = (page: Page) =>
   page.getByRole("group", { name: "Markdown 表格" });
 async function start(page: Page, mode = "混合", mac = false, text = original) {
-  if (mac)
-    await page.addInitScript(() =>
+  await page.addInitScript(
+    (platform) =>
       Object.defineProperty(navigator, "platform", {
         configurable: true,
-        value: "MacIntel",
+        value: platform,
       }),
-    );
+    mac ? "MacIntel" : "Win32",
+  );
   await page.goto("/");
   await page.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(page).fill(text);

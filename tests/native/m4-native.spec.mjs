@@ -260,7 +260,8 @@ async function selectEditorRange(editor, from, to, backward = false) {
             results.push({ key, primary, shift, unhandled });
         }
       };
-      send("Home", 36, true);
+      if (useMeta) send("ArrowUp", 38, true);
+      else send("Home", 36, true);
       for (let id = 0; id < steps; id++) send("ArrowRight", 39);
       for (let id = 0; id < width; id++)
         send(
@@ -319,6 +320,38 @@ async function selectEditorRange(editor, from, to, backward = false) {
     ),
   );
 }
+async function moveCaretToEnd(editor) {
+  await browser.execute(
+    (element, useMeta) => {
+      element.focus();
+      const key = useMeta ? "ArrowDown" : "End";
+      const keyCode = useMeta ? 40 : 35;
+      for (const type of ["keydown", "keyup"]) {
+        const event = new KeyboardEvent(type, {
+          key,
+          code: key,
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: !useMeta,
+          metaKey: useMeta,
+        });
+        Object.defineProperties(event, {
+          keyCode: { value: keyCode },
+          which: { value: keyCode },
+        });
+        element.dispatchEvent(event);
+      }
+    },
+    editor,
+    process.platform === "darwin",
+  );
+  await browser.executeAsync((done) =>
+    window.requestAnimationFrame(() =>
+      window.requestAnimationFrame(() => done()),
+    ),
+  );
+}
+
 async function waitForSource(editor, expected) {
   try {
     await browser.waitUntil(
@@ -1171,7 +1204,11 @@ describe("Native Tauri workflows", () => {
     assert.deepEqual(await readFile(file), externalBytes);
     await waitForSource(editor, unsavedSource);
     await $("dialog.document-conflict").waitForDisplayed();
-    await exactButton("查看差异").then((button) => button.click());
+    await exactButton("查看差异").then(async (button) => {
+      await button.waitForEnabled();
+      await button.click();
+    });
+    await $(".document-diff").waitForDisplayed();
     await expectNativeAccessible("external conflict comparison");
     assert.match(await $(".document-diff").getText(), /必须保留此版本/u);
     await exactButton("暂不处理").then((button) => button.click());
@@ -1668,7 +1705,11 @@ describe("Native Tauri workflows", () => {
     await writeFile(originalPath, "# 比较时的磁盘版本");
     await exactButton("保存").then((button) => button.click());
     await $("dialog.document-conflict").waitForDisplayed();
-    await exactButton("查看差异").then((button) => button.click());
+    await exactButton("查看差异").then(async (button) => {
+      await button.waitForEnabled();
+      await button.click();
+    });
+    await $(".document-diff").waitForDisplayed();
     await browser.waitUntil(async () =>
       (await $(".document-diff").getText()).includes("比较时的磁盘版本"),
     );
@@ -1751,8 +1792,15 @@ describe("Native Tauri workflows", () => {
     await writeFile(file, disk);
     await exactButton("保存").then((button) => button.click());
     await $("dialog.document-conflict").waitForDisplayed();
-    await exactButton("查看差异").then((button) => button.click());
-    await exactButton("采用磁盘片段 1").then((button) => button.click());
+    await exactButton("查看差异").then(async (button) => {
+      await button.waitForEnabled();
+      await button.click();
+    });
+    await $(".document-diff").waitForDisplayed();
+    await exactButton("采用磁盘片段 1").then(async (button) => {
+      await button.waitForEnabled();
+      await button.click();
+    });
     const merged = current.replace("本地第一段", "磁盘第一段");
     await waitForSource(editor, merged);
     assert.equal(await readFile(file, "utf8"), disk);
@@ -2491,6 +2539,12 @@ describe("Native Tauri workflows", () => {
       // Only the dialog is intercepted: production code waits for the real
       // native WebView fonts and image decoder before calling this function.
       window.__nativePrintProbe = null;
+      window.__nativePrintDebug = {
+        added: 0,
+        loads: 0,
+        patched: 0,
+        error: null,
+      };
       const observer = new MutationObserver((records) => {
         for (const record of records) {
           for (const frame of record.addedNodes) {
@@ -2499,12 +2553,13 @@ describe("Native Tauri workflows", () => {
               !frame.classList.contains("document-print-frame")
             )
               continue;
+            window.__nativePrintDebug.added += 1;
             observer.disconnect();
             const patchPrint = () => {
               const child = frame.contentWindow;
               const printed = frame.contentDocument;
               if (!child || !printed) return;
-              child.print = () => {
+              const intercept = () => {
                 window.__nativePrintProbe = {
                   sandbox: frame.getAttribute("sandbox"),
                   fontState: printed.fonts.status,
@@ -2516,12 +2571,24 @@ describe("Native Tauri workflows", () => {
                 };
                 const AfterPrintEvent = child.Event ?? Event;
                 child.dispatchEvent(new AfterPrintEvent("afterprint"));
+                frame.dispatchEvent(new Event("afterprint"));
               };
+              try {
+                Object.defineProperty(child, "print", {
+                  configurable: true,
+                  writable: true,
+                  value: intercept,
+                });
+              } catch (error) {
+                window.__nativePrintDebug.error = String(error);
+                child.print = intercept;
+              }
+              window.__nativePrintDebug.patched += 1;
             };
             patchPrint();
-            frame.addEventListener("load", patchPrint, {
-              capture: true,
-              once: true,
+            frame.addEventListener("load", () => {
+              window.__nativePrintDebug.loads += 1;
+              patchPrint();
             });
           }
         }
@@ -2533,12 +2600,39 @@ describe("Native Tauri workflows", () => {
       await $("summary=导出").click();
     await exactButton("打印 / PDF").then(async (button) => {
       await button.waitForEnabled();
+      await button.scrollIntoView();
       await button.click();
     });
-    await browser.waitUntil(
-      async () =>
-        (await browser.execute(() => window.__nativePrintProbe)) !== null,
-    );
+    try {
+      await browser.waitUntil(
+        async () =>
+          (await browser.execute(() => window.__nativePrintProbe)) !== null,
+      );
+    } catch (error) {
+      const diagnostics = await browser.execute(() => {
+        const frame = document.querySelector(".document-print-frame");
+        const printed = frame?.contentDocument;
+        return {
+          debug: window.__nativePrintDebug,
+          notice: document.querySelector(".document-notice")?.textContent,
+          exportOpen: document
+            .querySelector("details.export-menu")
+            ?.hasAttribute("open"),
+          frameCount: document.querySelectorAll(".document-print-frame").length,
+          readyState: printed?.readyState ?? null,
+          fontState: printed?.fonts?.status ?? null,
+          images: printed
+            ? [...printed.images].map((img) => ({
+                complete: img.complete,
+                width: img.naturalWidth,
+              }))
+            : null,
+        };
+      });
+      throw new Error(`Print probe timed out: ${JSON.stringify(diagnostics)}`, {
+        cause: error,
+      });
+    }
     const probe = await browser.execute(() => window.__nativePrintProbe);
     assert.equal(probe.sandbox, "allow-modals allow-same-origin");
     assert.equal(probe.fontState, "loaded");
@@ -3117,7 +3211,7 @@ describe("Native Tauri workflows", () => {
       '.editor-document-host:not([hidden]) [role="textbox"][aria-label="Markdown 源码编辑器"]',
     );
     await replaceEditorSource(editor, "开头 ");
-    await selectEditorRange(editor, 3, 3);
+    await moveCaretToEnd(editor);
     await $('[data-format-command="bold"]').click();
     await waitForSource(editor, "开头 ");
     await editor.addValue("中文🙂");

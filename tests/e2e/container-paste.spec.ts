@@ -185,7 +185,9 @@ test("hybrid system plain-paste shortcut chooses Markdown source over competing 
   const text = "- > " + label;
   await start(page, text);
   await clipboard(page, "## source", "<h1>rich heading</h1>");
-  await editor(page).press("ControlOrMeta+Shift+v");
+  await editor(page).press(
+    process.platform === "darwin" ? "Meta+Alt+Shift+v" : "Control+Shift+v",
+  );
   expect(await source(page)).toBe(
     '- > [**AB**](one.md "first")\n  >\n  > ## source\n  >\n  > [**CD**](one.md "first")',
   );

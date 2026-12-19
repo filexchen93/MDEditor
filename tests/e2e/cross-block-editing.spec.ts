@@ -273,7 +273,9 @@ test("wrapped cell arrows move within visual lines before leaving at the final l
   await table.getByRole("cell").click();
   const input = table.getByRole("textbox");
   await input.press("Home");
-  await input.press("ControlOrMeta+Home");
+  await input.press(
+    process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home",
+  );
   await input.press("ArrowDown");
   await expect(input).toBeFocused();
   await expect(input).toHaveValue(value);
@@ -282,7 +284,9 @@ test("wrapped cell arrows move within visual lines before leaving at the final l
       (element) => (element as HTMLTextAreaElement).selectionStart,
     ),
   ).toBeGreaterThan(0);
-  await input.press("ControlOrMeta+End");
+  await input.press(
+    process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
+  );
   await input.press("ArrowDown");
   await expect(editor(page)).toBeFocused();
   await page.keyboard.insertText("后段");

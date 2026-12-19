@@ -26,19 +26,31 @@ const closeButton = (page: Page) =>
   page.locator('[data-shortcut-action="closeDocument"]');
 const navigationButton = (page: Page, direction: "next" | "previous") =>
   page.locator(`[data-document-navigation="${direction}"]`);
-async function start(page: Page, mode = "源码", shortcut?: string) {
-  await page.addInitScript((shortcut) => {
-    window.tabActionConfirmations = [];
-    window.confirm = ((message: string) =>
-      new Promise<boolean>((resolve, reject) =>
-        window.tabActionConfirmations.push({ message, resolve, reject }),
-      )) as unknown as typeof window.confirm;
-    if (shortcut)
-      localStorage.setItem(
-        "mdeditor.settings.v2",
-        JSON.stringify({ shortcuts: { closeDocument: shortcut } }),
-      );
-  }, shortcut);
+async function start(
+  page: Page,
+  mode = "源码",
+  shortcut?: string,
+  mac = false,
+) {
+  await page.addInitScript(
+    ({ shortcut, platform }) => {
+      Object.defineProperty(navigator, "platform", {
+        configurable: true,
+        value: platform,
+      });
+      window.tabActionConfirmations = [];
+      window.confirm = ((message: string) =>
+        new Promise<boolean>((resolve, reject) =>
+          window.tabActionConfirmations.push({ message, resolve, reject }),
+        )) as unknown as typeof window.confirm;
+      if (shortcut)
+        localStorage.setItem(
+          "mdeditor.settings.v2",
+          JSON.stringify({ shortcuts: { closeDocument: shortcut } }),
+        );
+    },
+    { shortcut, platform: mac ? "MacIntel" : "Win32" },
+  );
   await page.goto("/");
   await page.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(page).fill("First alpha");
@@ -53,8 +65,8 @@ async function add(page: Page, text: string) {
   await page.locator('[data-shortcut-action="newDocument"]').click();
   if (text) await editor(page).fill(text);
 }
-async function startThree(page: Page, mode = "源码") {
-  await start(page);
+async function startThree(page: Page, mode = "源码", mac = false) {
+  await start(page, "源码", undefined, mac);
   await add(page, "Second beta");
   await add(page, "Third gamma");
   await expect(page.getByRole("tab")).toHaveCount(3);
@@ -64,7 +76,10 @@ async function startThree(page: Page, mode = "源码") {
   ).toBeChecked();
 }
 async function source(page: Page) {
-  await editor(page).press("Control+a");
+  const apple = await page.evaluate(() =>
+    /Mac|iPhone|iPad|iPod/u.test(navigator.platform),
+  );
+  await editor(page).press(apple ? "Meta+a" : "Control+a");
   return editor(page).evaluate((element) => {
     const data = new DataTransfer();
     element.dispatchEvent(
@@ -507,10 +522,7 @@ for (const state of ["flag", "processed", "owner"])
 test("Mac document cycling preserves the existing inline-code chord", async ({
   page,
 }) => {
-  await page.addInitScript(() =>
-    Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }),
-  );
-  await startThree(page);
+  await startThree(page, "源码", true);
   await page.keyboard.press("Meta+Backquote");
   await expect(page.getByRole("tab", { selected: true })).toHaveAccessibleName(
     /未命名 1/u,
@@ -658,6 +670,12 @@ async function nativeStart(
       },
     });
   }, options);
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, "platform", {
+      configurable: true,
+      value: "Win32",
+    }),
+  );
   await page.goto("/");
   if (!options.holdRecovery) {
     await expect(page.getByRole("tab")).toHaveCount(1);

@@ -62,7 +62,11 @@ for (const mode of ["源码", "混合", "双栏"])
           element.ownerDocument.getSelection()?.toString(),
         ),
       ).toBe("value");
-      await editor(page).press("ControlOrMeta+Shift+" + action.key);
+      await editor(page).press(
+        action.command === "blockquote" && process.platform === "darwin"
+          ? "Meta+Alt+q"
+          : "ControlOrMeta+Shift+" + action.key,
+      );
       await expect(editor(page)).toBeFocused();
       expect(await source(page)).toBe(action.expected);
       await editor(page).press("ControlOrMeta+z");
@@ -136,10 +140,12 @@ for (const state of ["composing", "boundary229", "repeat"] as const)
         bubbled = true;
       };
       element.ownerDocument.addEventListener("keydown", listener);
+      const apple = /Mac|iPhone|iPad|iPod/u.test(navigator.platform);
       const event = new KeyboardEvent("keydown", {
         key: "K",
         code: "KeyK",
-        ctrlKey: true,
+        ctrlKey: !apple,
+        metaKey: apple,
         shiftKey: true,
         isComposing: kind === "composing",
         keyCode: kind === "boundary229" ? 229 : 75,
@@ -161,15 +167,18 @@ for (const width of [1280, 420])
   }) => {
     await page.setViewportSize({ width, height: 800 });
     await start(page, "混合");
+    const mac = process.platform === "darwin";
     for (const action of actions) {
       const control = page.locator(`[data-format-command="${action.command}"]`);
-      await expect(control).toHaveAttribute(
-        "title",
-        new RegExp(
-          action.command === "blockquote" ? "Ctrl Shift Q" : "Ctrl/⌘ Shift",
-          "u",
-        ),
-      );
+      const pattern =
+        action.command === "blockquote"
+          ? mac
+            ? "⌘ Alt Q"
+            : "Ctrl Shift Q"
+          : action.command === "codeBlock" && mac
+            ? "⌘ Alt C"
+            : "Ctrl/⌘ Shift";
+      await expect(control).toHaveAttribute("title", new RegExp(pattern, "u"));
     }
     await page.getByRole("button", { name: "命令", exact: true }).click();
     const palette = page.getByRole("dialog", { name: "命令面板" });
@@ -179,7 +188,7 @@ for (const width of [1280, 420])
       ["Ctrl K", "格式：链接"],
       ["Ctrl+Shift+K", "格式：代码块"],
       ["Cmd+Shift+`", "格式：行内代码"],
-      ["Ctrl Shift Q", "格式：引用"],
+      [mac ? "⌘ Alt Q" : "Ctrl Shift Q", "格式：引用"],
     ]) {
       await input.fill(query!);
       await expect(palette.getByRole("option")).toHaveCount(1);
@@ -219,7 +228,9 @@ test("inline-code shortcut retains a backward partial table-cell selection", asy
   const input = page.locator(
     ".editor-document-host:not([hidden]) .cm-md-cell-input",
   );
-  await input.press("ControlOrMeta+End");
+  await input.press(
+    process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
+  );
   for (let index = 0; index < 3; index++) await input.press("Shift+ArrowLeft");
   expect(
     await input.evaluate((element) => {

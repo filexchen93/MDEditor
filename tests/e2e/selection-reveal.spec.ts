@@ -21,13 +21,14 @@ const frame = (page: Page) =>
       ),
   );
 async function start(page: Page, mode: string, text = original, mac = false) {
-  if (mac)
-    await page.addInitScript(() =>
+  await page.addInitScript(
+    (platform) =>
       Object.defineProperty(navigator, "platform", {
         configurable: true,
-        value: "MacIntel",
+        value: platform,
       }),
-    );
+    mac ? "MacIntel" : "Win32",
+  );
   await page.goto("/");
   await page.locator("details.file-menu > summary").click();
   await page
@@ -240,6 +241,12 @@ for (const entry of ["keyboard", "palette"])
   }, info) => {
     const text = original + "\r只读";
     await readonlyWorkspace(page, text);
+    await page.addInitScript(() =>
+      Object.defineProperty(navigator, "platform", {
+        configurable: true,
+        value: "Win32",
+      }),
+    );
     await page.goto("/");
     await page.getByRole("radio", { name: "源码", exact: true }).click();
     await expect(editor(page)).toHaveAttribute("contenteditable", "false");

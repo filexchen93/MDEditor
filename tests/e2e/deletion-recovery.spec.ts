@@ -38,12 +38,13 @@ async function select(page: Page, mode: string) {
       }, offset);
   const from = await point("Before **E".length),
     to = await point("Before **EFG".length);
-  await page.keyboard.down("Control");
+  const multiModifier = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.down(multiModifier);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(to.x, to.y, { steps: 5 });
   await page.mouse.up();
-  await page.keyboard.up("Control");
+  await page.keyboard.up(multiModifier);
   await expect(page.locator(".cm-selectionBackground")).toHaveCount(2);
   await page.getByRole("radio", { name: mode, exact: true }).click();
 }

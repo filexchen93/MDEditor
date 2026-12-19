@@ -73,7 +73,7 @@ for (const mib of [1, 10])
         const geometry = await verifyLayout(frame!, tag, prefix);
         await page.screenshot({ path: info.outputPath("end-of-preview.png") });
         await page.getByRole("radio", { name: "源码", exact: true }).click();
-        await editor(page).press("Control+a");
+        await editor(page).press("ControlOrMeta+a");
         const copied = await editor(page).evaluate((element) => {
           const clipboardData = new DataTransfer();
           element.dispatchEvent(

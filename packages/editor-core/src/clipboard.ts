@@ -486,12 +486,11 @@ function copySelection(event: ClipboardEvent, view: EditorView): boolean {
 }
 
 export function isPlainPasteShortcut(event: KeyboardEvent): boolean {
-  return (
-    (event.ctrlKey || event.metaKey) &&
-    event.shiftKey &&
-    !event.altKey &&
-    event.key.toLowerCase() === "v"
-  );
+  const isV = event.key.toLowerCase() === "v" || event.code === "KeyV";
+  if (!isV || !event.shiftKey) return false;
+  if (event.ctrlKey && !event.metaKey && !event.altKey) return true;
+  if (event.metaKey && !event.ctrlKey) return true;
+  return false;
 }
 
 export function clipboardLinkPaste(
