@@ -98,7 +98,7 @@ test("the macOS hard break shortcut is discoverable and leaves composition and t
     Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }),
   );
   await setup(page, fixture, "源码");
-  await editor(page).press("ControlOrMeta+Shift+Enter");
+  await editor(page).press("Control+Shift+Enter");
   await editor(page).evaluate((element) =>
     element.dispatchEvent(
       new KeyboardEvent("keydown", {

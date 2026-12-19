@@ -64,7 +64,9 @@ for (const [prefix, continuation] of [
       expect(await source(page)).toBe(expected);
       await editor(page).press("ControlOrMeta+z");
       expect(await source(page)).toBe(text);
-      await editor(page).press("ControlOrMeta+y");
+      await editor(page).press(
+        process.platform === "darwin" ? "Meta+Shift+z" : "Control+y",
+      );
       await page.getByRole("radio", { name: "混合", exact: true }).click();
       await editor(page).focus();
       await page.keyboard.insertText("Q*");

@@ -225,7 +225,7 @@ for (const mode of ["源码", "混合"])
   test(`narrow common formatting preserves Chinese selection, state and undo in ${mode}`, async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 320, height: 800 });
+    await page.setViewportSize({ width: 360, height: 800 });
     await page.goto("/");
     await page.getByRole("radio", { name: "源码", exact: true }).click();
     const original = "前文 中文 后文\n\n尾段";

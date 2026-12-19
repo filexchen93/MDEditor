@@ -67,7 +67,7 @@ for (const width of [420, 1280])
     await page.getByRole("button", { name: "命令", exact: true }).click();
     const palette = page.getByRole("dialog", { name: "命令面板" }),
       search = palette.getByRole("combobox", { name: "搜索命令" });
-    await search.fill("Ctrl U");
+    await search.fill(process.platform === "darwin" ? "Cmd U" : "Ctrl U");
     await expect(palette.getByRole("option")).toHaveAccessibleName(
       "格式：下划线",
     );

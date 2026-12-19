@@ -255,7 +255,7 @@ for (const later of ["complete", "mode-cycle"])
   test(`paragraph removal after unparsed paste respects ${later}`, async ({
     page,
   }) => {
-    const original = "Paragraph plain text.\n\n".repeat(47000) + "target";
+    const original = "Paragraph plain text.\n\n".repeat(90000) + "target";
     await start(page, "seed target", "源码");
     await expect(
       page.locator('.editor-toolbar button[aria-label="删除段落/块"]'),

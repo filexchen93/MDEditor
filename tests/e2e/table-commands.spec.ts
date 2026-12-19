@@ -205,7 +205,7 @@ test("table context menu preserves native context operations on selected cell te
 }) => {
   await start(page, "混合");
   const field = table(page).getByRole("textbox");
-  await field.press("Control+a");
+  await field.press("ControlOrMeta+a");
   const allowed = await field.evaluate((element) =>
     element.dispatchEvent(
       new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
@@ -547,7 +547,7 @@ test("preview selected text survives palette cancellation and alignment, and rem
 }) => {
   await start(page, "混合");
   const input = table(page).getByRole("textbox");
-  await input.press("Control+a");
+  await input.press("ControlOrMeta+a");
   await palette(page, "左移列");
   await page.keyboard.press("Escape");
   await expect(input).toBeFocused();

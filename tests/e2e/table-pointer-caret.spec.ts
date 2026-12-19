@@ -35,8 +35,9 @@ async function clickCharacter(cell: Locator, example: PointerExample) {
       range.setStart(node, data.offset);
       range.setEnd(node, data.offset + 1);
       const rect = range.getBoundingClientRect();
+      const inset = Math.min(2, rect.width * 0.25);
       return {
-        x: data.after ? rect.right - 0.35 : rect.left + 0.35,
+        x: data.after ? rect.right - inset : rect.left + inset,
         y: (rect.top + rect.bottom) / 2,
       };
     }

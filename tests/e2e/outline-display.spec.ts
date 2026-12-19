@@ -204,7 +204,7 @@ test("palette opens flat mode, the preference reloads and both views fit in a na
   await openOutline(page);
   await expect(display(page)).toHaveValue("flat");
   await display(page).focus();
-  await display(page).press("ArrowUp");
+  await display(page).selectOption("tree");
   await expect(display(page)).toHaveValue("tree");
   await expect(group(page, "全部折叠")).toBeInViewport();
   await expect(filter(page)).toBeInViewport();

@@ -360,7 +360,7 @@ for (const later of [
   test(`word deletion after unparsed paste respects ${later}`, async ({
     page,
   }) => {
-    const original = "Paragraph plain text.\n\n".repeat(47000) + "target";
+    const original = "Paragraph plain text.\n\n".repeat(90000) + "target";
     await start(page, "源码", "");
     const immediate = await editor(page).evaluate(
       (element, { original, later }) => {

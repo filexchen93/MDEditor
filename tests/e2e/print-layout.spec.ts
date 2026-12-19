@@ -202,7 +202,10 @@ async function inspectPdf(bytes: Uint8Array) {
         number,
         width: viewport.width,
         height: viewport.height,
-        text: textItems.map((item) => item.str).join(""),
+        text: textItems
+          .map((item) => item.str)
+          .join("")
+          .normalize("NFKC"),
         items: textItems,
         links,
       });

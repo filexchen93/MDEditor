@@ -5856,6 +5856,8 @@ export function AppShell({
     };
     setNotice(messages[result]);
   }
+  const pasteWritingPlainTextRef = useRef(pasteWritingPlainText);
+  pasteWritingPlainTextRef.current = pasteWritingPlainText;
 
   const copyPlainText = useCallback(
     async (
@@ -6778,11 +6780,22 @@ export function AppShell({
         (event.target === document.body ||
           event.target.closest(".editor-document-host, .editor-toolbar")) &&
         document.querySelector("dialog[open]") === null;
+      const macPlainPasteCommand =
+        apple &&
+        event.metaKey &&
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        (selectionKey === "v" || event.code === "KeyV") &&
+        event.target instanceof HTMLElement &&
+        Boolean(event.target.closest(".editor-document-host")) &&
+        document.querySelector("dialog[open]") === null;
       if (
         isImeComposing(event) ||
         ((selectCommand ||
           deleteWordCommand ||
           deleteSentenceLineCommand ||
+          macPlainPasteCommand ||
           moveBlockCommand !== null ||
           appAction === "closeDocument" ||
           appAction === "quickOpen" ||
@@ -6808,6 +6821,7 @@ export function AppShell({
           selectCommand ||
           deleteWordCommand ||
           deleteSentenceLineCommand ||
+          macPlainPasteCommand ||
           moveBlockCommand !== null ||
           appAction === "closeDocument" ||
           appAction === "quickOpen" ||
@@ -6841,6 +6855,12 @@ export function AppShell({
         event.preventDefault();
         event.stopPropagation();
         if (!event.repeat) deleteEditorWord();
+        return;
+      }
+      if (macPlainPasteCommand) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) void pasteWritingPlainTextRef.current();
         return;
       }
       if (deleteSentenceLineCommand) {

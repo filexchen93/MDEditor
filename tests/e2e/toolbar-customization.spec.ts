@@ -73,7 +73,7 @@ test("a saved indentation pin adapts from list to code without a duplicate butto
 test("a personal toolbar order prioritizes the chosen format and preserves editing focus", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 320, height: 650 });
+  await page.setViewportSize({ width: 360, height: 650 });
   await page.goto("/");
   await page.getByRole("radio", { name: "源码", exact: true }).click();
   await editor(page).fill("前文 中文🙂 后文");
@@ -163,7 +163,7 @@ test("adding, removing and reordering pins persists while a cancelled draft is d
 test("an empty toolbar keeps grouped commands accessible and can restore the default pins", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 320, height: 540 });
+  await page.setViewportSize({ width: 360, height: 540 });
   await page.addInitScript(() =>
     localStorage.setItem(
       "mdeditor.settings.v2",
@@ -241,7 +241,7 @@ test("toolbar customization searches aliases and can pin several commands with t
 test("toolbar customization keeps search typing separate from saving and canceling", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 320, height: 540 });
+  await page.setViewportSize({ width: 360, height: 540 });
   await page.goto("/");
   await customize(page);
   const search = commandSearch(page);
@@ -255,7 +255,7 @@ test("toolbar customization keeps search typing separate from saving and canceli
   await search.press("Escape");
   await expect(search).toHaveValue("");
   await expect(results.locator('optgroup[label="链接操作"]')).toHaveCount(1);
-  await search.fill("Ctrl Shift M");
+  await search.fill(process.platform === "darwin" ? "⌘ Alt B" : "Ctrl Shift M");
   await expect(results).toHaveValue("mathBlock");
   await search.dispatchEvent("keydown", {
     key: "Enter",

@@ -184,9 +184,9 @@ for (const width of [1280, 420])
     const palette = page.getByRole("dialog", { name: "命令面板" });
     const input = palette.getByRole("combobox", { name: "搜索命令" });
     for (const [query, label] of [
-      ["Ctrl B", "格式：粗体"],
-      ["Ctrl K", "格式：链接"],
-      ["Ctrl+Shift+K", "格式：代码块"],
+      [mac ? "Cmd B" : "Ctrl B", "格式：粗体"],
+      [mac ? "Cmd K" : "Ctrl K", "格式：链接"],
+      [mac ? "Cmd+Shift+K" : "Ctrl+Shift+K", "格式：代码块"],
       ["Cmd+Shift+`", "格式：行内代码"],
       [mac ? "⌘ Alt Q" : "Ctrl Shift Q", "格式：引用"],
     ]) {
@@ -194,7 +194,7 @@ for (const width of [1280, 420])
       await expect(palette.getByRole("option")).toHaveCount(1);
       await expect(palette.getByRole("option")).toHaveAccessibleName(label!);
     }
-    await input.fill("Ctrl+Shift+K");
+    await input.fill(mac ? "Cmd+Shift+K" : "Ctrl+Shift+K");
     await input.press("Enter");
     await expect(palette).toHaveCount(0);
     await expect(editor(page)).toBeFocused();

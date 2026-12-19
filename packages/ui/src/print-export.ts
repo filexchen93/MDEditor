@@ -202,6 +202,10 @@ export async function printSafeHtml(html: string): Promise<void> {
           try {
             await image.decode();
           } catch {
+            // WebKitGTK can reject decode() for already-loaded inline images
+            // inside an offscreen sandboxed iframe; only fail when the image
+            // did not decode to non-zero dimensions.
+            if (image.complete && image.naturalWidth > 0) return;
             const label = image.alt.trim().slice(0, 120);
             throw new Error(
               `打印图片加载失败：第 ${index + 1} 张${label === "" ? "" : `（${label}）`}`,

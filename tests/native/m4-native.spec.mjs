@@ -3212,7 +3212,20 @@ describe("Native Tauri workflows", () => {
     );
     await replaceEditorSource(editor, "开头 ");
     await moveCaretToEnd(editor);
-    await $('[data-format-command="bold"]').click();
+    // The embedded driver focuses the clicked button after its handler, which
+    // causes WebKit's following Send Keys call to reset the caret to offset 0.
+    await browser.execute(
+      (button) => button.click(),
+      await $('[data-format-command="bold"]'),
+    );
+    await browser.waitUntil(() =>
+      browser.execute((element) => document.activeElement === element, editor),
+    );
+    await browser.executeAsync((done) =>
+      window.requestAnimationFrame(() =>
+        window.requestAnimationFrame(() => done()),
+      ),
+    );
     await waitForSource(editor, "开头 ");
     await editor.addValue("中文🙂");
     await editor.addValue("连续");
@@ -3236,7 +3249,18 @@ describe("Native Tauri workflows", () => {
     await browser.saveScreenshot(
       path.join(process.env.MDEDITOR_NATIVE_RUN_DIR, "caret-typing-native.png"),
     );
-    await $('[data-format-command="bold"]').click();
+    await browser.execute(
+      (button) => button.click(),
+      await $('[data-format-command="bold"]'),
+    );
+    await browser.waitUntil(() =>
+      browser.execute((element) => document.activeElement === element, editor),
+    );
+    await browser.executeAsync((done) =>
+      window.requestAnimationFrame(() =>
+        window.requestAnimationFrame(() => done()),
+      ),
+    );
     await editor.addValue("结束");
     await waitForSource(editor, "开头 **中文🙂连续**结束");
     await browser.keys([primaryModifier, "z"]);
