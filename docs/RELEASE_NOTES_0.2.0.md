@@ -1,6 +1,6 @@
-# MDEditor 0.2.0（待发布）
+# MDEditor 0.2.0
 
-Windows x64 功能与体验更新（源码准备完成，尚未正式打包上传至 GitHub Releases）。当前已公开下载版本为 [0.1.1](RELEASE_NOTES_0.1.1.md)。
+Windows x64 功能与体验更新，已于 2026-12-20 [正式发布](https://github.com/filexchen93/MDEditor/releases/tag/v0.2.0)。前序正式版本为 [0.1.1](RELEASE_NOTES_0.1.1.md)。
 
 ## 支持平台
 
@@ -35,15 +35,12 @@ Windows x64 功能与体验更新（源码准备完成，尚未正式打包上�
 
 ## 自动化验证记录
 
-> 以下为发版前本地验证结果；最终正式提交与三平台 CI 结果将在提交并构建安装包后补充完整。
-
-- 前端与单元测试（`pnpm run check`）：Prettier 格式检查、8 个工作区包构建、ESLint（`--max-warnings 0`）与 172 个测试文件共 4,819 项 Vitest 单元测试通过。
-- Rust 门禁：`cargo fmt --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test --all-targets --all-features`（108 通过、0 失败、5 忽略）与 `cargo check --no-default-features` 通过。
-- 生产性能基线（`pnpm benchmark:release`）：全部预算达标（`breaches: []`），1 MiB / 10 MiB 混合文档输入到绘制 P95 为 50.8 ms / 250.5 ms，1,000 图语料可见控件 9 个，最长长任务 234 ms，预览零错误。
-- 浏览器 E2E（Playwright Chromium）：2,721 项覆盖通过（首轮 2,706 通过 / 15 失败；修复链接上下文菜单重复 `data-format-command`、开发态重复读盘与测试定位后，15 项失败用例及 `link-tools-toolbar.spec.ts` 全部复验通过）。
-- 自动化原生桌面套件（Windows WebView2）：
-  - `pnpm test:native:restart`（2/2）、`pnpm test:native:session`（2/2）与 `pnpm test:native:manual:prepare` 通过。
-  - `pnpm test:native`：除本地环境限制项外（未安装可选 Pandoc 导致 DOCX 用例按可选依赖跳过，以及本机 PowerShell 默认 `Restricted` 执行策略阻止运行 `assert-clipboard.ps1` 导致 2 项系统剪贴板校验未通过），其余全部原生流程及修复后的 11 项用例均通过。
+- **三平台 CI 全量通过（12/12）**：[GitHub Actions run 50518802639](https://github.com/filexchen93/MDEditor/actions/runs/50518802639)（Ubuntu、Windows、macOS 三平台的 `Web quality`、`Rust`、`Native Tauri flow`、`Browser smoke test` 全部通过）。
+  - `Web quality`（3/3）：Prettier 格式检查、8 个工作区包构建、ESLint（`--max-warnings 0`）与 172 个测试文件共 4,819 项 Vitest 单元测试通过。
+  - `Rust`（3/3）：`cargo fmt --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test --all-targets --all-features` 与 `cargo check --no-default-features` 生产配置检查通过。
+  - `Browser smoke test`（3/3）：基于生产构建（`PLAYWRIGHT_BUILT_SERVER=1`）运行全量 Playwright Chromium 端到端套件（2,721 项场景）在 Ubuntu、Windows、macOS 均通过。
+  - `Native Tauri flow`（3/3）：三平台原生 WebView 端到端套件（含 Windows WebView2 系统剪贴板、重启恢复 `test:native:restart`、跨进程会话恢复 `test:native:session` 及 Windows 人工验收准备脚本 `test:native:manual:prepare`）均通过。
+- **本地生产性能基线（`pnpm benchmark:release`）**：全部预算达标（`breaches: []`），1 MiB / 10 MiB 混合文档输入到绘制 P95 为 50.8 ms / 250.5 ms，1,000 图语料可见控件 9 个，最长长任务 234 ms，预览零错误。
 
 ## 已知限制
 
@@ -55,9 +52,11 @@ Windows x64 功能与体验更新（源码准备完成，尚未正式打包上�
 
 ## 构建来源
 
-> 待在干净发版提交上完成 `pnpm desktop build` 与 GitHub Releases 上传后填写以下信息：
+- 源码提交：[73b3c8cd3af55f6e16120758910b9158867b7240](https://github.com/filexchen93/MDEditor/commit/73b3c8cd3af55f6e16120758910b9158867b7240)。
+- [CI 结果（12/12 通过）](https://github.com/filexchen93/MDEditor/actions/runs/50518802639)。
+- 基于该干净提交执行 `pnpm desktop build` 生成 Windows x64 NSIS 安装包。
+- 文件：`MDEditor_0.2.0_x64-setup.exe`，5,142,087 字节。
+- SHA-256：`4c23c911070348a4a39926d469651f511fda69cb11d232e47dc5e4afa0d8fe46`。
+- 主程序和安装包的 ProductVersion 均为 `0.2.0`。
 
-- 源码提交：待定
-- CI 结果：待定
-- 文件：`MDEditor_0.2.0_x64-setup.exe`（待构建）
-- SHA-256：待生成
+发布后的安装包已重新下载，公开文件与本地正式构建的 SHA-256 一致。

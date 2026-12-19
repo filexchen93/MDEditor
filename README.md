@@ -43,7 +43,7 @@ Download the Windows x64 installer and its SHA-256 checksum from [GitHub Release
 ## Project documents
 
 - [Architecture and design](docs/DESIGN.md)
-- [Manual distribution guide](docs/MANUAL_DISTRIBUTION.md), [0.2.0 release notes (pending)](docs/RELEASE_NOTES_0.2.0.md) and [0.1.1 release record](docs/RELEASE_NOTES_0.1.1.md)
+- [Manual distribution guide](docs/MANUAL_DISTRIBUTION.md), [0.2.0 release record](docs/RELEASE_NOTES_0.2.0.md) and [0.1.1 release record](docs/RELEASE_NOTES_0.1.1.md)
 - [Contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md)
 
 ## License
