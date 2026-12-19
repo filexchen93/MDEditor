@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTableCommands, tableActions } from "./editor-toolbar-model.js";
 import { filterCommands } from "./command-model.js";
 import {
@@ -15,6 +15,12 @@ const ready: CommandAvailabilityContext = {
   standby: false,
 };
 describe("table command search", () => {
+  beforeEach(() => {
+    vi.stubGlobal("navigator", { platform: "Win32" });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
   it.each([
     ["上方插入行", "addRowBefore"],
     ["insert row below", "addRowAfter"],

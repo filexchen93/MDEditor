@@ -1,8 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { filterCommands } from "./command-model.js";
 import { createFormattingCommands } from "./editor-toolbar-model.js";
 
 describe("format command discovery", () => {
+  beforeEach(() => {
+    vi.stubGlobal("navigator", { platform: "Win32" });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
   it("finds both heading and list commands for the shared demotion alias", () => {
     expect(
       filterCommands(createFormattingCommands(vi.fn(), false), "降级").map(

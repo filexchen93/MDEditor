@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFormattingCommands } from "./editor-toolbar-model.js";
 import {
   matchWritingShortcut,
@@ -21,6 +21,12 @@ const keyEvent = (
 });
 
 describe("writing format shortcuts", () => {
+  beforeEach(() => {
+    vi.stubGlobal("navigator", { platform: "Win32" });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
   for (const modifier of ["Control", "Meta"])
     it.each([
       ["`", "inlineCode"],
@@ -34,14 +40,15 @@ describe("writing format shortcuts", () => {
             ctrlKey: modifier === "Control",
             metaKey: modifier === "Meta",
           }),
+          "Win32",
         ),
       ).toBe(command);
     });
 
   it("recognizes the physical Backquote key under a different shifted glyph", () => {
-    expect(matchWritingShortcut(keyEvent("Dead", { code: "Backquote" }))).toBe(
-      "inlineCode",
-    );
+    expect(
+      matchWritingShortcut(keyEvent("Dead", { code: "Backquote" }), "Win32"),
+    ).toBe("inlineCode");
   });
 
   it.each([
@@ -115,7 +122,9 @@ describe("writing format shortcuts", () => {
         { ctrlKey: true, metaKey: true },
         { ctrlKey: false, metaKey: true, altKey: true },
       ])
-        expect(matchWritingShortcut(keyEvent(key, overrides))).toBeNull();
+        expect(
+          matchWritingShortcut(keyEvent(key, overrides), "Win32"),
+        ).toBeNull();
     },
   );
 
@@ -123,7 +132,7 @@ describe("writing format shortcuts", () => {
     "matches list and image chords while leaving other existing %s chords alone",
     (key) =>
       expect(
-        matchWritingShortcut(keyEvent(key), undefined, ["Mod-Shift-m"]),
+        matchWritingShortcut(keyEvent(key), "Win32", ["Mod-Shift-m"]),
       ).toBe(key === "[" ? "orderedList" : key === "i" ? "image" : null),
   );
 

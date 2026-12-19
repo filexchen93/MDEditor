@@ -81,7 +81,7 @@ describe("platform strike shortcuts", () => {
     const command = createFormattingCommands(run, true).find(
       (item) => item.id === "format-strikethrough",
     );
-    expect(command?.shortcut).toBe("Alt Shift 5");
+    expect(command?.shortcut).toBe(getWritingShortcutLabels().strikethrough);
     expect(command?.disabled).toBe(true);
     command?.run();
     expect(run).toHaveBeenCalledExactlyOnceWith("strikethrough");
