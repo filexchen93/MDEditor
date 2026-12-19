@@ -1,16 +1,15 @@
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex,
-    },
-};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::{collections::HashMap, sync::Mutex};
 
 use crate::document_metadata::DocumentExportMetadata;
+#[cfg(any(windows, test))]
 use dom_query::Document;
 use tauri::http::Response;
 
+#[cfg(any(windows, test))]
 const MAXIMUM_HTML_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(any(windows, test))]
 const MAXIMUM_PDF_BYTES: usize = 128 * 1024 * 1024;
 // Native response policy cannot be relaxed by the document's own markup.
 const PRINT_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: https: http:; font-src data:; frame-src 'none'; object-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'";
@@ -18,7 +17,9 @@ const PRINT_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsaf
 #[derive(Default)]
 pub struct PdfExports {
     documents: Mutex<HashMap<String, Vec<u8>>>,
+    #[cfg(windows)]
     busy: AtomicBool,
+    #[cfg(windows)]
     sequence: AtomicU64,
 }
 
@@ -44,6 +45,7 @@ impl PdfExports {
     }
 }
 
+#[cfg(any(windows, test))]
 fn validate_html(bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() || bytes.len() > MAXIMUM_HTML_BYTES {
         return Err("PDF 文档为空或超过 64 MiB 限制".to_owned());
@@ -67,6 +69,7 @@ fn validate_html(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(windows, test))]
 fn validate_pdf(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > MAXIMUM_PDF_BYTES
         || !bytes.starts_with(b"%PDF-")

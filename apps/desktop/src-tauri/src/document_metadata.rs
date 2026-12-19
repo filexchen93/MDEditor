@@ -1,5 +1,6 @@
 //! Text-only properties for newly generated exports. No document settings,
 //! paths, commands, scripts or template code are interpreted here.
+#[cfg(any(windows, test))]
 use lopdf::{Dictionary, Document, IncrementalDocument, Object, StringFormat};
 use quick_xml::{
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -13,6 +14,7 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 const CORE: &str = "docProps/core.xml";
 const DC: &str = "http://purl.org/dc/elements/1.1/";
 const CP: &str = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+#[cfg(any(windows, test))]
 const MAXIMUM_PDF_BYTES: usize = 128 * 1024 * 1024;
 const MAXIMUM_DOCX_BYTES: usize = 160 * 1024 * 1024;
 const MAXIMUM_CORE_BYTES: u64 = 1024 * 1024;
@@ -34,6 +36,7 @@ fn valid_text(value: &str, maximum: usize) -> bool {
             .any(|c| matches!(c as u32, 0..=8 | 11 | 12 | 14..=31 | 127 | 0xfffe | 0xffff))
 }
 
+#[cfg(any(windows, test))]
 fn pdf_text(value: &str) -> Object {
     let mut bytes = vec![0xfe, 0xff];
     for unit in value.encode_utf16() {
@@ -42,6 +45,7 @@ fn pdf_text(value: &str) -> Object {
     Object::String(bytes, StringFormat::Hexadecimal)
 }
 
+#[cfg(any(windows, test))]
 fn pdf_property(info: &mut Dictionary, name: &str, value: &str) {
     if value.trim().is_empty() {
         info.remove(name.as_bytes());
@@ -89,6 +93,7 @@ impl DocumentExportMetadata {
 
     /// Append properties to the fresh renderer result. The original page,
     /// bookmark, link, font and structure bytes remain an exact prefix.
+    #[cfg(any(windows, test))]
     pub fn apply_to_pdf(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
         self.validate()?;
         if bytes.len() > MAXIMUM_PDF_BYTES {

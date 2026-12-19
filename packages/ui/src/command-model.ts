@@ -14,9 +14,12 @@ type SearchableCommand = Pick<
   "label" | "keywords" | "shortcut" | "shortcutAliases"
 >;
 
-const appleShortcuts =
-  typeof navigator !== "undefined" &&
-  /Mac|iPhone|iPad|iPod/u.test(navigator.platform);
+function isAppleShortcuts(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    /Mac|iPhone|iPad|iPod/u.test(navigator.platform)
+  );
+}
 
 function shortcutSignature(value: string): string | null {
   const parts = value
@@ -31,7 +34,7 @@ function shortcutSignature(value: string): string | null {
     if (["mod", "cmd", "command", "meta", "⌘"].includes(part)) {
       modifiers |= 1;
     } else if (part === "ctrl" || part === "control") {
-      modifiers |= appleShortcuts ? 8 : 1;
+      modifiers |= isAppleShortcuts() ? 8 : 1;
     } else if (part === "shift") {
       modifiers |= 2;
     } else if (part === "alt" || part === "option") {

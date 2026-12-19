@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { filterCommands, type AppCommand } from "./command-model.js";
 
 const commands: readonly AppCommand[] = [
@@ -39,6 +39,12 @@ const ids = (query: string) =>
   filterCommands(commands, query).map((item) => item.id);
 
 describe("shortcut queries in command search", () => {
+  beforeEach(() => {
+    vi.stubGlobal("navigator", { platform: "Win32" });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
   it.each([
     "Ctrl B",
     "CTRL+B",
