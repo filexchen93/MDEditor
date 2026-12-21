@@ -8,6 +8,30 @@ export function nativeFixturePath(runDirectory) {
   return path.join(runDirectory, "files", "中文 路径", "字节保真.md");
 }
 
+export function nativeGb18030Path(runDirectory) {
+  return path.join(runDirectory, "files", "中文 路径", "遗留编码.md");
+}
+
+export function nativeUtf16LePath(runDirectory) {
+  return path.join(runDirectory, "files", "中文 路径", "UTF16原文.md");
+}
+
+export const nativeGb18030Source = "# 中文\n你好\n";
+// "# 中文\r\n你好\r\n" encoded in GB18030: 中=D6 D0, 文=CE C4, 你=C4 E3, 好=BA C3.
+export const nativeGb18030Bytes = Buffer.from([
+  0x23, 0x20, 0xd6, 0xd0, 0xce, 0xc4, 0x0d, 0x0a, 0xc4, 0xe3, 0xba, 0xc3, 0x0d,
+  0x0a,
+]);
+
+export const nativeUtf16LeSource = "# 标题\nUTF-16 原文\n";
+
+export function encodeUtf16LeFixture(source) {
+  return Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from(source.replaceAll("\n", "\r\n"), "utf16le"),
+  ]);
+}
+
 export function nativeImagePath(runDirectory) {
   return path.join(runDirectory, "files", "中文 路径", "选择图.png");
 }
@@ -32,8 +56,12 @@ export function encodeNativeFixture(source) {
 
 export function seedNativeFiles(runDirectory) {
   const file = nativeFixturePath(runDirectory);
+  const gb18030File = nativeGb18030Path(runDirectory);
+  const utf16LeFile = nativeUtf16LePath(runDirectory);
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, encodeNativeFixture(nativeFileSource));
+  writeFileSync(gb18030File, nativeGb18030Bytes);
+  writeFileSync(utf16LeFile, encodeUtf16LeFixture(nativeUtf16LeSource));
   writeFileSync(
     nativeImagePath(runDirectory),
     Buffer.from(
@@ -70,6 +98,6 @@ export function seedNativeFiles(runDirectory) {
   mkdirSync(stateDirectory, { recursive: true });
   writeFileSync(
     path.join(stateDirectory, "recent.json"),
-    JSON.stringify([file]),
+    JSON.stringify([file, gb18030File, utf16LeFile]),
   );
 }

@@ -13,6 +13,7 @@ import {
   StateEffect,
   StateField,
   type ChangeDesc,
+  type Text,
 } from "@codemirror/state";
 import { EditorView, WidgetType } from "@codemirror/view";
 import {
@@ -495,17 +496,37 @@ export function isPreviewTableComposing(view: EditorView): boolean {
     ...view.dom.querySelectorAll<HTMLElement>(".cm-md-table-preview"),
   ].some((element) => controllers.get(element)?.composing === true);
 }
-const inputRanges = new WeakMap<
-  HTMLTextAreaElement,
-  { from: number; to: number; missing: boolean }
->();
+interface InputRange {
+  readonly from: number;
+  readonly to: number;
+  readonly missing: boolean;
+  readonly doc: Text;
+}
+
+const inputRanges = new WeakMap<HTMLTextAreaElement, InputRange>();
+
+function currentInputRange(
+  view: EditorView,
+  input: HTMLTextAreaElement,
+): InputRange | null {
+  const range = inputRanges.get(input);
+  if (
+    !range ||
+    range.doc !== view.state.doc ||
+    range.from < 0 ||
+    range.to < range.from ||
+    range.to > view.state.doc.length
+  )
+    return null;
+  return range;
+}
 
 /** Capture a live cell's native caret before a shell edit takes ownership. */
 export function syncPreviewCellSelection(view: EditorView): void {
   const input = view.dom.ownerDocument.activeElement;
   if (!(input instanceof HTMLTextAreaElement) || !view.dom.contains(input))
     return;
-  const range = inputRanges.get(input);
+  const range = currentInputRange(view, input);
   if (!range || isPreviewTableComposing(view)) return;
   const from = Math.min(range.to, range.from + input.selectionStart);
   const to = Math.min(range.to, range.from + input.selectionEnd);
@@ -647,7 +668,7 @@ export function focusPreviewCell(view: EditorView): boolean {
   }
   const input =
     view.dom.querySelector<HTMLTextAreaElement>(".cm-md-cell-input");
-  const range = input ? inputRanges.get(input) : null;
+  const range = input ? currentInputRange(view, input) : null;
   if (!input || !range) return false;
   const selection = view.state.selection.main;
   input.focus({ preventScroll: true });
@@ -1240,7 +1261,7 @@ export class TablePreviewWidget extends WidgetType {
           const input = wrapper.querySelector<HTMLTextAreaElement>("textarea");
           if (!input || !input.isConnected || controller.disposed) return;
           input.focus({ preventScroll: true });
-          const range = inputRanges.get(input);
+          const range = currentInputRange(view, input);
           const selection = view.state.selection.main;
           if (range)
             input.setSelectionRange(
@@ -1740,7 +1761,12 @@ export class TablePreviewWidget extends WidgetType {
         input.readOnly = view.state.readOnly;
         if (!controller.writing) {
           if (input.value !== target.text) input.value = target.text;
-          inputRanges.set(input, target);
+          inputRanges.set(input, {
+            from: target.from,
+            to: target.to,
+            missing: target.missing,
+            doc: view.state.doc,
+          });
         }
         if (!td.contains(input)) {
           const move = td.querySelector(".cm-md-table-move");
@@ -1752,7 +1778,7 @@ export class TablePreviewWidget extends WidgetType {
           if (controller.disposed || !input.isConnected) return;
           if (keepFocus || !reuse) {
             input.focus({ preventScroll: true });
-            const range = inputRanges.get(input);
+            const range = currentInputRange(view, input);
             const selection = view.state.selection.main;
             if (range)
               input.setSelectionRange(
@@ -1919,7 +1945,7 @@ export class TablePreviewWidget extends WidgetType {
       if (!cell || !event.clipboardData || forcePlain || view.state.readOnly)
         return;
       const data = event.clipboardData;
-      const cellRange = inputRanges.get(input);
+      const cellRange = currentInputRange(view, input);
       if (
         !controller.composing &&
         !view.composing &&
@@ -1966,10 +1992,11 @@ export class TablePreviewWidget extends WidgetType {
       view.dispatch({ ...transaction, annotations: isolateHistory.of("full") });
     });
     const write = (separateHistory = false) => {
+      if (controller.disposed || !input.isConnected) return;
       const { from, to, cell } = controller.widget;
       if (!cell || view.state.readOnly) return;
       const normalized = normalizeTableCellInput(input.value);
-      const range = inputRanges.get(input);
+      const range = currentInputRange(view, input);
       const exactRange =
         range && !range.missing && range.from >= from && range.to <= to
           ? range
@@ -2071,8 +2098,14 @@ export class TablePreviewWidget extends WidgetType {
             from: inputTransaction.changes.mapPos(exactRange.from, -1),
             to: inputTransaction.changes.mapPos(exactRange.to, 1),
             missing: false,
+            doc: view.state.doc,
           }
-        : { from: contentFrom, to: endPosition, missing: false };
+        : {
+            from: contentFrom,
+            to: endPosition,
+            missing: false,
+            doc: view.state.doc,
+          };
       inputRanges.set(input, target);
       if (!controller.composing) {
         input.value = view.state.doc.sliceString(target.from, target.to);
@@ -2093,7 +2126,7 @@ export class TablePreviewWidget extends WidgetType {
         return;
       const start = input.selectionStart;
       const end = input.selectionEnd;
-      const range = inputRanges.get(input);
+      const range = currentInputRange(view, input);
       if (
         !range ||
         start === end ||
@@ -2168,7 +2201,7 @@ export class TablePreviewWidget extends WidgetType {
       view.dispatch({ effects: typingStyleComposition.of(false) });
       const committed = commitTypingComposition(view.state);
       if (committed) {
-        const range = inputRanges.get(input);
+        const range = currentInputRange(view, input);
         const commitTransaction = view.state.update(committed);
         controller.writing = true;
         try {
@@ -2181,6 +2214,7 @@ export class TablePreviewWidget extends WidgetType {
             from: commitTransaction.changes.mapPos(range.from, -1),
             to: commitTransaction.changes.mapPos(range.to, 1),
             missing: false,
+            doc: view.state.doc,
           };
           inputRanges.set(input, target);
           input.value = view.state.doc.sliceString(target.from, target.to);
@@ -2199,13 +2233,34 @@ export class TablePreviewWidget extends WidgetType {
       }
     });
     const syncSelection = () => {
-      if (controller.composing) return;
+      if (
+        controller.disposed ||
+        controller.composing ||
+        !input.isConnected ||
+        !dom.contains(input)
+      )
+        return;
       const { from, to, cell } = controller.widget;
-      if (!cell) return;
+      const liveCell = view.state.field(previewCellState, false);
+      if (
+        !cell ||
+        !liveCell ||
+        liveCell.idle ||
+        liveCell.selecting ||
+        String(liveCell.row) !== input.dataset.row ||
+        String(liveCell.column) !== input.dataset.column
+      )
+        return;
       const target =
-        inputRanges.get(input) ??
-        tableCellRange(view.state, from, to, cell.row, cell.column);
-      if (!target) return;
+        currentInputRange(view, input) ??
+        tableCellRange(view.state, from, to, liveCell.row, liveCell.column);
+      if (
+        !target ||
+        target.from < 0 ||
+        target.to < target.from ||
+        target.to > view.state.doc.length
+      )
+        return;
       const start = Math.min(target.to, target.from + input.selectionStart);
       const end = Math.min(target.to, target.from + input.selectionEnd);
       const backward = input.selectionDirection === "backward";
@@ -2227,7 +2282,13 @@ export class TablePreviewWidget extends WidgetType {
     input.addEventListener("keydown", (event) => {
       event.stopPropagation();
       plainPaste = isPlainPasteShortcut(event);
-      if (event.isComposing || controller.composing || event.keyCode === 229)
+      if (
+        controller.disposed ||
+        !input.isConnected ||
+        event.isComposing ||
+        controller.composing ||
+        event.keyCode === 229
+      )
         return;
       const { from, to, cell } = controller.widget;
       if (!cell) return;
@@ -2358,7 +2419,10 @@ export class TablePreviewWidget extends WidgetType {
         view.dispatch({
           effects: editPreviewCell.of(null),
           selection: {
-            anchor: to < view.state.doc.length ? to + 1 : Math.max(0, from - 1),
+            anchor: Math.min(
+              view.state.doc.length,
+              to < view.state.doc.length ? to + 1 : Math.max(0, from - 1),
+            ),
           },
         });
         view.focus();

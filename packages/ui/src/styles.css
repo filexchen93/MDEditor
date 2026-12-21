@@ -2975,12 +2975,19 @@ textarea {
   font-size: 12px;
 }
 
-.plugin-permission-option {
+.plugin-manager-dialog .plugin-permission-option {
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  margin-bottom: 0;
   font-size: 13px;
   cursor: pointer;
+}
+
+.plugin-manager-dialog .plugin-permission-option input[type="checkbox"] {
+  width: auto;
+  margin-top: 3px;
+  flex-shrink: 0;
 }
 
 .plugin-permission-option > span {

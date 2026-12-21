@@ -406,3 +406,74 @@ for (const mode of ["源码", "双栏"])
       await editor(page).press(mac ? "Meta+z" : "Control+z");
       expect(await source(page, mac)).toBe(shortOriginal);
     });
+
+test("stale cell keyup and select events after undo or row deletion never throw out-of-range selection errors", async ({
+  page,
+}) => {
+  await start(page, "源码", false, shortTable);
+  await editor(page).press("Control+Home");
+  await page.getByRole("radio", { name: "混合", exact: true }).click();
+  await table(page).locator('td[data-row="1"][data-column="2"]').click();
+  const input = table(page).getByRole("textbox");
+  await expect(input).toBeFocused();
+  await page.keyboard.insertText("扩展到文档末尾的较长文本🙂");
+  await expect(table(page)).toHaveAttribute(
+    "data-md-source-block",
+    shortTable.replace(
+      "| short |",
+      "| short |  | 扩展到文档末尾的较长文本🙂 |",
+    ),
+  );
+  // Trigger undo and immediately fire keyup/select on the textarea reference in
+  // the same tick, before any deferred DOM sync can refresh cached ranges.
+  await input.evaluate((element) => {
+    const field = element as HTMLTextAreaElement;
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "z",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    field.dispatchEvent(
+      new KeyboardEvent("keyup", {
+        key: "z",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    field.dispatchEvent(new Event("select", { bubbles: true }));
+  });
+  await expect(table(page)).toHaveAttribute("data-md-source-block", shortTable);
+  // Now delete the row and fire keyup/select on the detached textarea.
+  await table(page).locator('td[data-row="1"][data-column="0"]').click();
+  const rowInput = table(page).getByRole("textbox");
+  await rowInput.evaluate((element) => {
+    const field = element as HTMLTextAreaElement;
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Backspace",
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    field.dispatchEvent(
+      new KeyboardEvent("keyup", {
+        key: "Backspace",
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    field.dispatchEvent(new Event("select", { bubbles: true }));
+  });
+  await expect(table(page)).toHaveAttribute(
+    "data-md-source-block",
+    shortTable.replace("\n| short |", ""),
+  );
+});

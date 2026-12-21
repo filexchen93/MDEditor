@@ -44,6 +44,7 @@ export const config = {
       "./tests/native/document-information.spec.mjs",
       "./tests/native/figure-pagination.spec.mjs",
       "./tests/native/recent-editing.spec.mjs",
+      "./tests/native/plugin-and-encoding.spec.mjs",
     ],
   ],
   maxInstances: 1,

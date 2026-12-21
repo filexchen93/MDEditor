@@ -30,7 +30,7 @@ apps/desktop (Tauri 2 Rust 宿主 + Vite 入口)
   │           └── packages/editor-core
   ├── packages/editor-core
   │     ├── packages/markdown
-  │     └── packages/code-syntax (12 种共享代码语法与高亮映射)
+  │     └── packages/code-syntax (27 种共享代码语法与高亮映射)
   └── packages/plugin-api (独立版本化插件权限契约)
 ```
 
