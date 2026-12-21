@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Marked, type Token, type Tokens } from "marked";
 import { createMarkdownMarkedExtension } from "./extensions.js";
-import { previewTableRowLines } from "./preview-table-lines.js";
+import {
+  previewListItemLines,
+  previewTableRowLines,
+  type PreviewLineRange,
+} from "./preview-table-lines.js";
 
 function rows(source: string) {
   const parser = new Marked({ async: false, gfm: true });
@@ -137,6 +141,86 @@ describe("preview table source lines", () => {
     };
     expect(
       previewTableRowLines("ordinary prose", [token]).get(token),
+    ).toBeUndefined();
+  });
+});
+
+function listItems(source: string): (PreviewLineRange | undefined)[] {
+  const parser = new Marked({ async: false, gfm: true });
+  parser.use(createMarkdownMarkedExtension(source));
+  const tokens = parser.lexer(source);
+  const lines = previewListItemLines(source, tokens);
+  const items: Token[] = [];
+  const visit = (children: readonly Token[]) => {
+    for (const token of children) {
+      if (token.type === "list") {
+        for (const item of (token as Tokens.List).items) {
+          items.push(item);
+          visit(item.tokens);
+        }
+      } else if ("tokens" in token && token.tokens) {
+        visit(token.tokens);
+      }
+    }
+  };
+  visit(tokens);
+  return items.map((item) => lines.get(item));
+}
+
+describe("preview list item source lines", () => {
+  it("maps flat, nested, task and loose list items to physical line ranges", () => {
+    const source = [
+      "Intro",
+      "",
+      "- first",
+      "  - nested 1",
+      "  - nested 2",
+      "- [x] task",
+      "  - child task",
+      "",
+      "- loose item",
+      "",
+      "  second paragraph",
+    ].join("\n");
+    expect(listItems(source)).toEqual([
+      { from: 3, to: 6 },
+      { from: 4, to: 5 },
+      { from: 5, to: 6 },
+      { from: 6, to: 8 },
+      { from: 7, to: 8 },
+      { from: 9, to: 12 },
+    ]);
+  });
+
+  it("maps list items inside blockquotes, alerts and footnotes", () => {
+    const quoted = "> - one\n> - two\n";
+    expect(listItems(quoted)).toEqual([
+      { from: 1, to: 2 },
+      { from: 2, to: 3 },
+    ]);
+    const alert = "> [!TIP]\n> 1. alpha\n> 2. beta\n";
+    expect(listItems(alert)).toEqual([
+      { from: 2, to: 3 },
+      { from: 3, to: 4 },
+    ]);
+    const footnote = "Ref[^a]\n\n[^a]: - item 1\n    - item 2\n";
+    expect(listItems(footnote)).toEqual([
+      { from: 3, to: 4 },
+      { from: 4, to: 5 },
+    ]);
+  });
+
+  it("skips raw body scans when there are no parsed lists", () => {
+    const token: Token = {
+      type: "paragraph",
+      text: "ordinary prose",
+      tokens: [],
+      get raw(): string {
+        throw new Error("Unnecessary list scan");
+      },
+    };
+    expect(
+      previewListItemLines("ordinary prose", [token]).get(token),
     ).toBeUndefined();
   });
 });

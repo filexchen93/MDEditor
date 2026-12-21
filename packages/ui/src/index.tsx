@@ -28,6 +28,7 @@ import {
   normalizeLineEndings,
   type DecodedDocument,
   type DocumentAdapter,
+  type DocumentSession,
   type ExternalDocumentEvent,
   type OpenedDocumentFile,
   type OpenedWorkspace,
@@ -4330,6 +4331,27 @@ export function AppShell({
     setNotice(null);
   }
 
+  function createUtf8EditableCopy() {
+    if (busy || !recoveryReady || standby || !session.readOnly) return;
+    const sourceText =
+      editor.current?.getText() ?? pendingTexts.current.get(activeDocumentId);
+    if (sourceText === undefined) return;
+    const normalizedText = normalizeLineEndings(sourceText, session.lineEnding);
+    const baseSession = createUntitledSession(globalThis.crypto.randomUUID());
+    const copySession: DocumentSession = {
+      ...baseSession,
+      lineEnding: session.lineEnding,
+      hasFinalNewline:
+        normalizedText.endsWith("\n") || normalizedText.endsWith("\r"),
+      currentRevision: normalizedText.length > 0 ? 1 : 0,
+    };
+    pendingTexts.current.set(copySession.id, normalizedText);
+    dispatchWorkspace({ type: "add", session: copySession });
+    setNotice(
+      "已创建 UTF-8 可编辑副本，原只读文件未改动；请使用“另存为”保存。",
+    );
+  }
+
   async function closeDocument(id: string, focusEditor = false) {
     if (busyRef.current || pendingDocumentCloses.current.has(id)) return;
     const requested = workspaceRef.current.tabs.find((tab) => tab.id === id);
@@ -7378,6 +7400,15 @@ export function AppShell({
       run: () => {
         void saveDocument(true);
       },
+    },
+    {
+      id: "createUtf8EditableCopy",
+      label: "文件：创建 UTF-8 可编辑副本",
+      keywords:
+        "utf-8 copy editable readonly encoding convert 副本 编码 只读 转换",
+      disabled: busy || !recoveryReady || standby || !session.readOnly,
+      disabledReason: "当前文档已可编辑",
+      run: () => createUtf8EditableCopy(),
     },
     {
       id: "renameDocument",
@@ -10525,7 +10556,20 @@ export function AppShell({
         <span>{session.lineEnding === "\r\n" ? "CRLF" : "LF"}</span>
         <span>{session.hasFinalNewline ? "末尾换行" : "无末尾换行"}</span>
         {session.readOnly ? (
-          <span className="statusbar-readonly">只读</span>
+          <>
+            <span className="statusbar-readonly">只读</span>
+            {!standby ? (
+              <button
+                type="button"
+                className="statusbar-action"
+                disabled={busy || !recoveryReady}
+                onClick={() => createUtf8EditableCopy()}
+                title="以 UTF-8 编码在新标签页创建可编辑副本，原只读文件不会被修改"
+              >
+                创建 UTF-8 副本
+              </button>
+            ) : null}
+          </>
         ) : null}
         <span>修订 {session.currentRevision}</span>
         <span>{editorMode === "hybrid" ? "混合模式" : "源码模式"}</span>

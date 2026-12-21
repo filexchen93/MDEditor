@@ -16,15 +16,45 @@ const samples = [
   ["json", '{"消息": "你好🙂", "启用": true, "次数": 42}'],
   ["jsonc", '{"消息": "你好🙂", // 注释\n "启用": true}'],
   ["html", '<div title="你好🙂">中文 &amp; 标签</div><!-- 保留 -->'],
+  ["xml", '<note id="1"><!-- 保留 --><body>你好🙂</body></note>'],
   ["css", '.示例 { color: red; content: "你好🙂"; } /* 保留 */'],
   ["python", 'def 问候(名字):\n    # 保留\n    return "你好🙂" + 名字'],
   ["bash", '# 保留\nif true; then\n  echo "你好🙂"\nfi'],
+  ["powershell", '# 保留\n$msg = "你好🙂"\nif ($true) { Write-Host $msg }'],
   ["sql", "-- 保留\nSELECT 名字 FROM 成员 WHERE 状态 = '你好🙂';"],
   ["yaml", '消息: "你好🙂"\n启用: true # 保留'],
+  ["toml", '# 保留\n[section]\nname = "你好🙂"\ncount = 42'],
+  ["ini", "# 保留\n[server]\nhost = localhost\nport = 8080"],
   [
     "rust",
     'fn main() {\n    let 消息 = "你好🙂"; // 保留\n    println!("{}", 消息);\n}',
   ],
+  [
+    "go",
+    'package main\n// 保留\nfunc main() {\n\tmsg := "你好🙂"\n\tprintln(msg)\n}',
+  ],
+  ["c", "#include <stdio.h>\nint main(void) {\n  // 保留\n  return 0;\n}"],
+  [
+    "cpp",
+    '#include <string>\n// 保留\nstd::string msg = "你好🙂";\nint main() { return 0; }',
+  ],
+  [
+    "java",
+    'public class App {\n  // 保留\n  public static void main(String[] args) {\n    String s = "你好🙂";\n  }\n}',
+  ],
+  [
+    "csharp",
+    'public class App {\n  // 保留\n  public static void Main() { var s = "你好🙂"; }\n}',
+  ],
+  [
+    "kotlin",
+    'fun main() {\n  // 保留\n  val msg: String = "你好🙂"\n  println(msg)\n}',
+  ],
+  ["swift", 'let msg = "你好🙂" // 保留\nif true { print(msg) }'],
+  ["ruby", '# 保留\ndef greet(name)\n  "你好🙂 #{name}"\nend'],
+  ["lua", '-- 保留\nlocal function greet()\n  return "你好🙂"\nend'],
+  ["dockerfile", '# 保留\nFROM node:22-alpine\nENV MSG="你好🙂"\nRUN echo ok'],
+  ["diff", "@@ -1,2 +1,2 @@\n-旧内容\n+新内容🙂"],
   ["markdown", "# 中文标题\n\n**正文**与[链接](https://example.com/)\n"],
 ] as const;
 
@@ -73,6 +103,20 @@ describe("shared code grammar highlighting", () => {
     ["YML", "yaml"],
     ["RS", "rust"],
     ["MD", "markdown"],
+    ["svg", "xml"],
+    ["pwsh", "powershell"],
+    ["ps1", "powershell"],
+    ["golang", "go"],
+    ["c++", "cpp"],
+    ["hpp", "cpp"],
+    ["cs", "csharp"],
+    ["c#", "csharp"],
+    ["kt", "kotlin"],
+    ["rb", "ruby"],
+    ["docker", "dockerfile"],
+    ["patch", "diff"],
+    ["properties", "ini"],
+    ["conf", "ini"],
   ])("%s resolves only the first info word to %s", (info, expected) => {
     expect(codeLanguageId(info)).toBe(expected);
     expect(codeLanguageForInfo(info)).toBe(codeLanguageForInfo(expected));
@@ -137,9 +181,9 @@ describe("shared code grammar highlighting", () => {
   });
 
   it("provides one immutable choice per canonical language", () => {
-    expect(codeLanguageChoices).toHaveLength(13);
+    expect(codeLanguageChoices).toHaveLength(28);
     expect(new Set(codeLanguageChoices.map((choice) => choice.id)).size).toBe(
-      13,
+      28,
     );
     expect(Object.isFrozen(codeLanguageChoices)).toBe(true);
     for (const choice of codeLanguageChoices) {

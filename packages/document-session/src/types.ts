@@ -1,4 +1,5 @@
-export type DocumentEncoding = "utf-8" | "utf-8-bom";
+export type DocumentEncoding =
+  "utf-8" | "utf-8-bom" | "utf-16le-bom" | "utf-16be-bom" | "gb18030";
 export type LineEnding = "\n" | "\r\n";
 export type ReadOnlyReason =
   "unsupported-encoding" | "unsupported-line-ending" | null;

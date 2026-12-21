@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { previewAnchorForTop, previewTopForAnchor } from "./preview-scroll.js";
+import {
+  previewAnchorForTop,
+  previewTopForAnchor,
+  refinePreviewScrollBlocks,
+} from "./preview-scroll.js";
 
 const blocks = [
   { line: 1, endLine: 2, top: 20, height: 40 },
@@ -96,5 +100,64 @@ describe("preview scroll mapping", () => {
         7000,
       ),
     ).toBe(7000);
+  });
+
+  it("refines uneven table rows for accurate bidirectional mapping", () => {
+    const coarse = [{ line: 1, endLine: 7, top: 20, height: 2130 }];
+    const rows = [
+      { line: 1, endLine: 2, top: 20, height: 34 },
+      { line: 3, endLine: 4, top: 54, height: 32 },
+      { line: 4, endLine: 5, top: 86, height: 2000 },
+      { line: 5, endLine: 6, top: 2086, height: 32 },
+      { line: 6, endLine: 7, top: 2118, height: 32 },
+    ];
+    const refined = refinePreviewScrollBlocks(coarse, rows);
+    expect(previewTopForAnchor(refined, { line: 5, fraction: 0 })).toBe(2086);
+    expect(previewAnchorForTop(refined, 2086)).toEqual({
+      line: 5,
+      fraction: 0,
+    });
+    expect(previewAnchorForTop(refined, 1086)).toEqual({
+      line: 4,
+      fraction: 0.5,
+    });
+  });
+
+  it("refines nested list items into strictly monotonic slices without overlap", () => {
+    const coarse = [{ line: 1, endLine: 12, top: 10, height: 900 }];
+    const items = [
+      { line: 1, endLine: 7, top: 10, height: 420 },
+      { line: 2, endLine: 5, top: 50, height: 240 },
+      { line: 5, endLine: 7, top: 290, height: 140 },
+      { line: 7, endLine: 12, top: 430, height: 480 },
+    ];
+    const refined = refinePreviewScrollBlocks(coarse, items);
+    expect(refined).toEqual([
+      { line: 1, endLine: 2, top: 10, height: 40 },
+      { line: 2, endLine: 5, top: 50, height: 240 },
+      { line: 5, endLine: 7, top: 290, height: 140 },
+      { line: 7, endLine: 12, top: 430, height: 480 },
+    ]);
+    expect(previewTopForAnchor(refined, { line: 5, fraction: 0 })).toBe(290);
+    expect(previewAnchorForTop(refined, 290)).toEqual({
+      line: 5,
+      endLine: 7,
+      fraction: 0,
+    });
+  });
+
+  it("preserves leading and trailing segments around nested sub-blocks", () => {
+    const coarse = [{ line: 1, endLine: 10, top: 0, height: 500 }];
+    const sub = [
+      { line: 3, endLine: 4, top: 120, height: 40 },
+      { line: 4, endLine: 5, top: 160, height: 40 },
+    ];
+    const refined = refinePreviewScrollBlocks(coarse, sub);
+    expect(refined).toEqual([
+      { line: 1, endLine: 3, top: 0, height: 120 },
+      { line: 3, endLine: 4, top: 120, height: 40 },
+      { line: 4, endLine: 5, top: 160, height: 40 },
+      { line: 5, endLine: 10, top: 200, height: 300 },
+    ]);
   });
 });

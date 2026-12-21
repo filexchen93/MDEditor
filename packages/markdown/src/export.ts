@@ -6,7 +6,11 @@ import {
 } from "@mdeditor/code-syntax";
 import { validImageWidth } from "./image-presentation.js";
 import { Marked, Renderer, type Token, type TokensList } from "marked";
-import { previewTableRowLines } from "./preview-table-lines.js";
+import {
+  previewListItemLines,
+  previewTableRowLines,
+  type PreviewLineRange,
+} from "./preview-table-lines.js";
 import { plainTextFromFragment } from "./plain-text.js";
 
 import { createMarkdownMarkedExtension } from "./extensions.js";
@@ -622,10 +626,12 @@ export function renderMarkdownToSafeHtml(
   );
   const ranges: { readonly from: number; readonly to: number }[] = [];
   const previewRows: number[] = [];
+  const previewListItems: PreviewLineRange[] = [];
   if (previewSourceMap) {
     const normalized = source.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
     const tableRenderer = new Renderer();
     let tableLines = new WeakMap<Token, readonly number[]>();
+    let listItemLines = new WeakMap<Token, PreviewLineRange>();
     let renderingRows: readonly number[] | undefined;
     let renderingRow = 0;
     parser.use({
@@ -649,6 +655,16 @@ export function renderMarkdownToSafeHtml(
           const index = previewRows.push(line) - 1;
           return html.replace(/^<tr>/u, `<tr id="${prefix}-row-${index}">`);
         },
+        listitem(token) {
+          const html = tableRenderer.listitem.call(this, token);
+          const range = listItemLines.get(token);
+          if (range === undefined) return html;
+          const index = previewListItems.push(range) - 1;
+          return html.replace(
+            /^<li(?=[ >])/u,
+            `<li id="${prefix}-item-${index}"`,
+          );
+        },
       },
       extensions: [
         {
@@ -665,6 +681,7 @@ export function renderMarkdownToSafeHtml(
       hooks: {
         processAllTokens(tokens) {
           tableLines = previewTableRowLines(normalized, tokens);
+          listItemLines = previewListItemLines(normalized, tokens);
           let cursor = 0;
           let currentLine = 1;
           const mapped = tokens.map((token) => {
@@ -768,6 +785,15 @@ export function renderMarkdownToSafeHtml(
     if (row?.tagName !== "TR") continue;
     row.removeAttribute("id");
     row.dataset.mdSourceRow = String(line);
+  }
+  for (const [index, range] of previewListItems.entries()) {
+    const item = template.content.getElementById(
+      `user-content-${prefix}-item-${index}`,
+    );
+    if (item?.tagName !== "LI") continue;
+    item.removeAttribute("id");
+    item.dataset.mdSourceItem = String(range.from);
+    item.dataset.mdSourceItemEnd = String(range.to);
   }
   return template.innerHTML;
 }

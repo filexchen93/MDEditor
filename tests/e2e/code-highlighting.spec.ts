@@ -156,7 +156,7 @@ test.describe("code highlighting", () => {
     const dialog = page.getByRole("dialog", { name: "设置代码块语言" });
     await expect(dialog).toBeVisible();
     const choices = dialog.getByRole("combobox", { name: "选择常用代码语言" });
-    expect(await choices.locator("option").count()).toBe(14);
+    expect(await choices.locator("option").count()).toBe(29);
     await choices.selectOption("jsonc");
     await expect(dialog.getByLabel("代码语言和附加信息")).toHaveValue(
       'jsonc title="中文"',

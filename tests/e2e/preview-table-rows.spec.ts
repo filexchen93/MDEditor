@@ -232,3 +232,76 @@ for (const fixture of [
     expect(errors).toEqual([]);
   });
 }
+
+test("preview list item metadata rejects forged attributes, stays out of exports, and aligns nested scrolling", async ({
+  page,
+}, info) => {
+  const longItem = "长列表正文换行 repeated English 中文🙂 ".repeat(70);
+  const listMarkdown =
+    "# 列表同步\n\n" +
+    Array.from({ length: 40 }, (_, index) => {
+      if (index === 2) return `- 列表项 ${index + 1}：${longItem}`;
+      if (index === 18) {
+        return (
+          `- 列表项 ${index + 1}\n` +
+          `  - 嵌套子项 19-A\n` +
+          `  - 嵌套子项 19-B 目标锚点`
+        );
+      }
+      return `- 列表项 ${index + 1} 普通内容`;
+    }).join("\n") +
+    '\n\n<ul><li data-md-source-item="999" data-md-source-item-end="1000">forged-item</li></ul>';
+
+  await page.setViewportSize({ width: 1100, height: 766 });
+  await page.goto("/");
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
+  await sourceEditor(page).fill(listMarkdown);
+  await sourceEditor(page).press("ControlOrMeta+Home");
+  await page.getByRole("radio", { name: "双栏", exact: true }).click();
+
+  const frame = page.frameLocator(frameSelector);
+  const forged = frame.locator("li", { hasText: "forged-item" });
+  await expect(forged).toBeAttached();
+  expect(await forged.getAttribute("data-md-source-item")).toBeNull();
+  expect(await forged.getAttribute("data-md-source-item-end")).toBeNull();
+
+  const targetItem = frame.locator("li[data-md-source-item]", {
+    hasText: /^嵌套子项 19-B 目标锚点$/u,
+  });
+  await expect(targetItem).toBeAttached();
+  await targetItem.evaluate((element) => {
+    const scroller = element.ownerDocument.scrollingElement!;
+    scroller.scrollTop += element.getBoundingClientRect().top;
+  });
+
+  const targetSourceLine = sourceEditor(page)
+    .locator(".cm-line")
+    .filter({ hasText: "嵌套子项 19-B 目标锚点" });
+  await expect
+    .poll(async () =>
+      targetSourceLine
+        .evaluate((element) =>
+          Math.abs(
+            element.getBoundingClientRect().top -
+              element.closest(".cm-scroller")!.getBoundingClientRect().top,
+          ),
+        )
+        .catch(() => Infinity),
+    )
+    .toBeLessThanOrEqual(8);
+
+  const menu = page.locator("details.export-menu");
+  if ((await menu.getAttribute("open")) === null)
+    await menu.locator("summary").click();
+  const pending = page.waitForEvent("download");
+  await page
+    .getByRole("button", { name: "导出带样式 HTML", exact: true })
+    .click();
+  const download = await pending;
+  const output = info.outputPath("list-styled.html");
+  await download.saveAs(output);
+  const html = await readFile(output, "utf8");
+  expect(html).toContain("forged-item");
+  expect(html).not.toContain("data-md-source-item");
+  expect(html).not.toMatch(/id="user-content-md-preview-[^"]+-item-/u);
+});

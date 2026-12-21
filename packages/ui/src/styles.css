@@ -2843,7 +2843,8 @@ textarea {
 }
 
 .statusbar-workspace,
-.statusbar-location {
+.statusbar-location,
+.statusbar-action {
   flex-shrink: 0;
   padding: 2px 6px;
   border: 1px solid transparent;
@@ -2852,6 +2853,13 @@ textarea {
   background: transparent;
   font: inherit;
   cursor: pointer;
+}
+
+.statusbar-action {
+  border-color: var(--border);
+  color: var(--accent);
+  background: var(--accent-surface);
+  white-space: nowrap;
 }
 
 .statusbar-workspace {
@@ -2868,12 +2876,20 @@ textarea {
 .statusbar-workspace:hover,
 .statusbar-workspace:focus-visible,
 .statusbar-location:hover:not(:disabled),
-.statusbar-location:focus-visible {
+.statusbar-location:focus-visible,
+.statusbar-action:hover:not(:disabled),
+.statusbar-action:focus-visible {
   color: var(--accent);
   background: var(--accent-surface);
 }
 
-.statusbar-location:disabled {
+.statusbar-action:hover:not(:disabled),
+.statusbar-action:focus-visible {
+  border-color: var(--accent);
+}
+
+.statusbar-location:disabled,
+.statusbar-action:disabled {
   cursor: default;
 }
 

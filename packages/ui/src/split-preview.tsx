@@ -7,6 +7,7 @@ import {
 import {
   previewAnchorForTop,
   previewTopForAnchor,
+  refinePreviewScrollBlocks,
   type PreviewScrollBlock,
 } from "./preview-scroll.js";
 import { previewTopForVisibleTableLine } from "./preview-visible-table.js";
@@ -273,7 +274,7 @@ p + p,
       const blocks = (): PreviewScrollBlock[] => {
         if (cachedBlocks !== null) return cachedBlocks;
         const scrollTop = scroller.scrollTop;
-        cachedBlocks = [
+        const topBlocks: PreviewScrollBlock[] = [
           ...doc.querySelectorAll<HTMLElement>("[data-md-source-line]"),
         ].map((element) => {
           const bounds = element.getBoundingClientRect();
@@ -284,6 +285,43 @@ p + p,
             height: Math.max(1, bounds.height),
           };
         });
+        const subBlocks: PreviewScrollBlock[] = [];
+        for (const row of doc.querySelectorAll<HTMLElement>(
+          "tr[data-md-source-row]",
+        )) {
+          const line = Number(row.dataset.mdSourceRow);
+          const bounds = row.getBoundingClientRect();
+          if (!Number.isInteger(line) || line < 1 || bounds.height <= 0)
+            continue;
+          subBlocks.push({
+            line,
+            endLine: line + 1,
+            top: bounds.top + scrollTop,
+            height: bounds.height,
+          });
+        }
+        for (const item of doc.querySelectorAll<HTMLElement>(
+          "li[data-md-source-item]",
+        )) {
+          const line = Number(item.dataset.mdSourceItem);
+          const endLine = Number(item.dataset.mdSourceItemEnd);
+          const bounds = item.getBoundingClientRect();
+          if (
+            !Number.isInteger(line) ||
+            !Number.isInteger(endLine) ||
+            line < 1 ||
+            endLine <= line ||
+            bounds.height <= 0
+          )
+            continue;
+          subBlocks.push({
+            line,
+            endLine,
+            top: bounds.top + scrollTop,
+            height: bounds.height,
+          });
+        }
+        cachedBlocks = refinePreviewScrollBlocks(topBlocks, subBlocks);
         return cachedBlocks;
       };
       const readingAnchor = () =>

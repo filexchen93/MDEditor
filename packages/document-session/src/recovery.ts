@@ -69,7 +69,10 @@ function isValidDirtySession(value: unknown): value is DocumentSession {
   return (
     typeof session.id === "string" &&
     isNullableString(session.path) &&
-    (session.encoding === "utf-8" || session.encoding === "utf-8-bom") &&
+    (session.encoding === "utf-8" ||
+      session.encoding === "utf-8-bom" ||
+      session.encoding === "utf-16le-bom" ||
+      session.encoding === "utf-16be-bom") &&
     (session.lineEnding === "\n" || session.lineEnding === "\r\n") &&
     typeof session.hasFinalNewline === "boolean" &&
     isNullableString(session.diskFingerprint) &&

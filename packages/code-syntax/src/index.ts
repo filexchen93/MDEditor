@@ -13,7 +13,24 @@ import {
   Language,
   StreamLanguage,
 } from "@codemirror/language";
+import {
+  c,
+  cpp,
+  csharp,
+  java,
+  kotlin,
+} from "@codemirror/legacy-modes/mode/clike";
+import { diff } from "@codemirror/legacy-modes/mode/diff";
+import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
+import { go } from "@codemirror/legacy-modes/mode/go";
+import { lua } from "@codemirror/legacy-modes/mode/lua";
+import { powerShell } from "@codemirror/legacy-modes/mode/powershell";
+import { properties } from "@codemirror/legacy-modes/mode/properties";
+import { ruby } from "@codemirror/legacy-modes/mode/ruby";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
+import { swift } from "@codemirror/legacy-modes/mode/swift";
+import { toml } from "@codemirror/legacy-modes/mode/toml";
+import { xml } from "@codemirror/legacy-modes/mode/xml";
 import {
   highlightTree,
   styleTags,
@@ -29,12 +46,31 @@ const definitions = [
   { id: "json", label: "JSON", aliases: [] },
   { id: "jsonc", label: "JSON（带注释）", aliases: [] },
   { id: "html", label: "HTML", aliases: ["htm"] },
+  { id: "xml", label: "XML", aliases: ["svg"] },
   { id: "css", label: "CSS", aliases: [] },
   { id: "python", label: "Python", aliases: ["py"] },
   { id: "bash", label: "Shell", aliases: ["sh", "shell", "zsh"] },
+  { id: "powershell", label: "PowerShell", aliases: ["ps1", "pwsh", "ps"] },
   { id: "sql", label: "SQL", aliases: [] },
   { id: "yaml", label: "YAML", aliases: ["yml"] },
+  { id: "toml", label: "TOML", aliases: [] },
+  {
+    id: "ini",
+    label: "INI / Properties",
+    aliases: ["properties", "conf", "cfg"],
+  },
   { id: "rust", label: "Rust", aliases: ["rs"] },
+  { id: "go", label: "Go", aliases: ["golang"] },
+  { id: "c", label: "C", aliases: ["h"] },
+  { id: "cpp", label: "C++", aliases: ["c++", "cc", "cxx", "hpp"] },
+  { id: "java", label: "Java", aliases: [] },
+  { id: "csharp", label: "C#", aliases: ["cs", "c#"] },
+  { id: "kotlin", label: "Kotlin", aliases: ["kt", "kts"] },
+  { id: "swift", label: "Swift", aliases: [] },
+  { id: "ruby", label: "Ruby", aliases: ["rb"] },
+  { id: "lua", label: "Lua", aliases: [] },
+  { id: "dockerfile", label: "Dockerfile", aliases: ["docker"] },
+  { id: "diff", label: "Diff", aliases: ["patch"] },
   { id: "markdown", label: "Markdown", aliases: ["md"] },
 ] as const;
 
@@ -77,12 +113,27 @@ const languages: ReadonlyMap<CodeLanguageId, Language> = new Map([
   ["json", json().language],
   ["jsonc", javascript().language],
   ["html", html().language],
+  ["xml", StreamLanguage.define(xml)],
   ["css", css().language],
   ["python", python().language],
   ["bash", StreamLanguage.define(shell)],
+  ["powershell", StreamLanguage.define(powerShell)],
   ["sql", sql().language],
   ["yaml", yaml().language],
+  ["toml", StreamLanguage.define(toml)],
+  ["ini", StreamLanguage.define(properties)],
   ["rust", rust().language],
+  ["go", StreamLanguage.define(go)],
+  ["c", StreamLanguage.define(c)],
+  ["cpp", StreamLanguage.define(cpp)],
+  ["java", StreamLanguage.define(java)],
+  ["csharp", StreamLanguage.define(csharp)],
+  ["kotlin", StreamLanguage.define(kotlin)],
+  ["swift", StreamLanguage.define(swift)],
+  ["ruby", StreamLanguage.define(ruby)],
+  ["lua", StreamLanguage.define(lua)],
+  ["dockerfile", StreamLanguage.define(dockerFile)],
+  ["diff", StreamLanguage.define(diff)],
   ["markdown", codeMarkdown],
 ]);
 
@@ -101,16 +152,26 @@ export function codeLanguageForInfo(info: string): Language | null {
 
 // Stable, application-owned class names. No document text can become a class.
 export const codeTokenHighlighter = tagHighlighter([
-  { tag: [tags.keyword, tags.tagName], class: "cm-code-keyword" },
-  { tag: [tags.string, tags.special(tags.string)], class: "cm-code-string" },
-  { tag: [tags.number, tags.bool, tags.null], class: "cm-code-literal" },
-  { tag: [tags.lineComment, tags.blockComment], class: "cm-code-comment" },
+  { tag: [tags.keyword, tags.tagName, tags.deleted], class: "cm-code-keyword" },
+  {
+    tag: [tags.string, tags.special(tags.string), tags.inserted],
+    class: "cm-code-string",
+  },
+  {
+    tag: [tags.number, tags.bool, tags.null, tags.atom],
+    class: "cm-code-literal",
+  },
+  {
+    tag: [tags.comment, tags.lineComment, tags.blockComment],
+    class: "cm-code-comment",
+  },
   {
     tag: [
       tags.definition(tags.variableName),
       tags.propertyName,
       tags.attributeName,
       tags.typeName,
+      tags.meta,
     ],
     class: "cm-code-definition",
   },

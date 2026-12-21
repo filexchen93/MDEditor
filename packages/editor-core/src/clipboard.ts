@@ -161,6 +161,97 @@ export function clipboardTableMarkdown(
   });
 }
 
+export interface ClipboardTableCellSpec {
+  readonly value: string;
+  readonly colSpan?: number;
+  readonly rowSpan?: number;
+  readonly alignment?: "left" | "center" | "right" | "default";
+}
+
+export interface ExpandedClipboardTable {
+  readonly header: readonly string[];
+  readonly alignments: readonly ("left" | "center" | "right" | "default")[];
+  readonly rows: readonly (readonly string[])[];
+}
+
+/** Expand HTML table sections (including rowspan/colspan) onto a bounded grid. */
+export function expandHtmlTableGrid(
+  sections: readonly (readonly (readonly ClipboardTableCellSpec[])[])[],
+  maxRows = 2000,
+  maxColumns = 200,
+): ExpandedClipboardTable | "exceeded" | null {
+  const totalRows = sections.reduce(
+    (count, section) => count + section.length,
+    0,
+  );
+  if (totalRows === 0) return null;
+  if (totalRows > maxRows) return "exceeded";
+
+  const rows: string[][] = Array.from({ length: totalRows }, () => []);
+  const occupied: boolean[][] = Array.from({ length: totalRows }, () => []);
+  const alignments: ("left" | "center" | "right" | "default")[] = [];
+  let rowOffset = 0;
+  let width = 0;
+
+  for (const section of sections) {
+    for (let localRow = 0; localRow < section.length; localRow += 1) {
+      const globalRow = rowOffset + localRow;
+      let column = 0;
+      for (const cell of section[localRow]!) {
+        while (occupied[globalRow]![column]) column += 1;
+        const rawColSpan = cell.colSpan ?? 1;
+        const colSpan =
+          Number.isFinite(rawColSpan) && rawColSpan >= 1
+            ? Math.trunc(rawColSpan)
+            : 1;
+        const rawRowSpan = cell.rowSpan ?? 1;
+        const remainingSectionRows = section.length - localRow;
+        const rowSpan =
+          rawRowSpan === 0
+            ? remainingSectionRows
+            : Number.isFinite(rawRowSpan) && rawRowSpan >= 1
+              ? Math.min(Math.trunc(rawRowSpan), remainingSectionRows)
+              : 1;
+        if (column + colSpan > maxColumns) return "exceeded";
+        const alignment = cell.alignment ?? "default";
+        for (let dr = 0; dr < rowSpan; dr += 1) {
+          const targetRow = rows[globalRow + dr]!;
+          const targetOccupied = occupied[globalRow + dr]!;
+          for (let dc = 0; dc < colSpan; dc += 1) {
+            const targetColumn = column + dc;
+            targetOccupied[targetColumn] = true;
+            targetRow[targetColumn] = dr === 0 && dc === 0 ? cell.value : "";
+          }
+        }
+        if (globalRow === 0) {
+          for (let dc = 0; dc < colSpan; dc += 1) {
+            alignments[column + dc] = alignment;
+          }
+        }
+        column += colSpan;
+        if (column > width) width = column;
+      }
+    }
+    rowOffset += section.length;
+  }
+
+  if (!width || rows.length > maxRows || width > maxColumns) return null;
+  for (const row of rows) {
+    for (let column = 0; column < width; column += 1) {
+      row[column] ??= "";
+    }
+  }
+  const headerAlignments = Array.from(
+    { length: width },
+    (_unused, index) => alignments[index] ?? "default",
+  );
+  return {
+    header: rows[0]!,
+    alignments: headerAlignments,
+    rows: rows.slice(1),
+  };
+}
+
 /** Convert an inert fragment; never execute pasted HTML or fetch its resources. */
 export function htmlClipboardMarkdown(
   html: string,
@@ -349,46 +440,80 @@ export function htmlClipboardMarkdown(
     if (tag === "TABLE") {
       structured = true;
       const table = element as HTMLTableElement;
-      // Markdown cannot represent spans. Keep the content as readable blocks
-      // rather than silently shifting merged cells into incorrect columns.
-      if (
-        table.querySelector(
-          '[rowspan]:not([rowspan="1"]), [colspan]:not([colspan="1"])',
-        )
-      )
-        return block(children());
-      const rows = [...table.rows].map((row) =>
-        [...row.cells].map((cell) =>
-          normalizeTableCellInput(
-            [...cell.childNodes]
-              .map((child) => convert(child, depth + 1))
-              .join("")
-              .trim()
-              .replace(/\n+/gu, "\n"),
-          ),
+      const headSections: HTMLTableRowElement[][] = [];
+      const bodySections: HTMLTableRowElement[][] = [];
+      const footSections: HTMLTableRowElement[][] = [];
+      let directRows: HTMLTableRowElement[] = [];
+      const flushDirectRows = () => {
+        if (directRows.length > 0) {
+          bodySections.push(directRows);
+          directRows = [];
+        }
+      };
+      for (const child of table.children) {
+        if (child.tagName === "TR") {
+          directRows.push(child as HTMLTableRowElement);
+          continue;
+        }
+        flushDirectRows();
+        if (
+          child.tagName === "THEAD" ||
+          child.tagName === "TBODY" ||
+          child.tagName === "TFOOT"
+        ) {
+          const sectionRows = [...child.children].filter(
+            (row): row is HTMLTableRowElement => row.tagName === "TR",
+          );
+          if (sectionRows.length === 0) continue;
+          if (child.tagName === "THEAD") headSections.push(sectionRows);
+          else if (child.tagName === "TFOOT") footSections.push(sectionRows);
+          else bodySections.push(sectionRows);
+        }
+      }
+      flushDirectRows();
+      const rawSections = [...headSections, ...bodySections, ...footSections];
+      const cellSections = rawSections.map((section) =>
+        section.map((row) =>
+          [...row.children]
+            .filter(
+              (cell): cell is HTMLTableCellElement =>
+                cell.tagName === "TD" || cell.tagName === "TH",
+            )
+            .map((cell): ClipboardTableCellSpec => {
+              const rawColSpan = Number.parseInt(
+                cell.getAttribute("colspan") ?? "1",
+                10,
+              );
+              const rawRowSpan = Number.parseInt(
+                cell.getAttribute("rowspan") ?? "1",
+                10,
+              );
+              const alignmentAttr = cell.getAttribute("align")?.toLowerCase();
+              const alignment =
+                alignmentAttr === "left" ||
+                alignmentAttr === "center" ||
+                alignmentAttr === "right"
+                  ? alignmentAttr
+                  : "default";
+              return {
+                value: normalizeTableCellInput(
+                  [...cell.childNodes]
+                    .map((child) => convert(child, depth + 1))
+                    .join("")
+                    .trim()
+                    .replace(/\n+/gu, "\n"),
+                ),
+                colSpan: Number.isNaN(rawColSpan) ? 1 : rawColSpan,
+                rowSpan: Number.isNaN(rawRowSpan) ? 1 : rawRowSpan,
+                alignment,
+              };
+            }),
         ),
       );
-      const width = Math.max(0, ...rows.map((row) => row.length));
-      if (!width || rows.length > 2000 || width > 200) return "";
-      rows.forEach((row) => {
-        while (row.length < width) row.push("");
-      });
-      return block(
-        serializeGfmTable({
-          header: rows[0]!,
-          alignments: rows[0]!.map((_value, index) => {
-            const alignment = table.rows[0]?.cells[index]
-              ?.getAttribute("align")
-              ?.toLowerCase();
-            return alignment === "left" ||
-              alignment === "center" ||
-              alignment === "right"
-              ? alignment
-              : "default";
-          }),
-          rows: rows.slice(1),
-        }),
-      );
+      const expanded = expandHtmlTableGrid(cellSections);
+      if (expanded === "exceeded") return block(children());
+      if (expanded === null) return "";
+      return block(serializeGfmTable(expanded));
     }
     if (["P", "DIV", "SECTION", "ARTICLE", "TR"].includes(tag)) {
       structured = true;

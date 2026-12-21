@@ -34,6 +34,26 @@ function containsTable(tokens: readonly Token[]): boolean {
   return false;
 }
 
+function containsList(tokens: readonly Token[]): boolean {
+  for (const token of tokens) {
+    if (token.type === "list") return true;
+    if (
+      ["blockquote", "mdAlert", "mdFootnoteDefinition"].includes(token.type) &&
+      "tokens" in token &&
+      token.tokens &&
+      containsList(token.tokens)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface PreviewLineRange {
+  readonly from: number;
+  readonly to: number;
+}
+
 /** Preview-only source lines, associated with the parser's actual table tokens. */
 export function previewTableRowLines(
   source: string,
@@ -82,6 +102,70 @@ export function previewTableRowLines(
           const start = itemLine + newlines(list.raw, itemCursor, at);
           itemCursor = at + item.raw.length;
           itemLine = start + newlines(item.raw);
+          if (lineCount(item.raw.trimEnd()) === lineCount(item.text.trimEnd()))
+            visit(item.tokens, item.text, start);
+        }
+      } else if (token.type === "mdAlert" && token.tokens) {
+        const text = token.raw
+          .split("\n")
+          .slice(1)
+          .map((line) => line.replace(/^ {0,3}>[ \t]?/u, ""))
+          .join("\n")
+          .replace(/\n$/u, "");
+        visit(token.tokens, text, from + 1);
+      } else if (token.type === "mdFootnoteDefinition" && token.tokens) {
+        const definition = collectMarkdownExtensionRanges(token.raw).find(
+          (range) => range.kind === "footnote-definition" && range.from === 0,
+        );
+        if (definition?.content !== undefined)
+          visit(token.tokens, definition.content, from);
+      }
+    }
+  };
+  visit(tokens, source.replace(/\r\n?/gu, "\n"), 1);
+  return result;
+}
+
+/** Preview-only source line ranges, associated with the parser's actual list-item tokens. */
+export function previewListItemLines(
+  source: string,
+  tokens: readonly Token[],
+): WeakMap<Token, PreviewLineRange> {
+  const result = new WeakMap<Token, PreviewLineRange>();
+  if (!containsList(tokens)) return result;
+  const visit = (
+    children: readonly Token[],
+    content: string,
+    firstLine: number,
+  ) => {
+    let cursor = 0;
+    let currentLine = firstLine;
+    for (const token of children) {
+      const found = content.indexOf(token.raw, cursor);
+      if (found < 0) return;
+      const from = currentLine + newlines(content, cursor, found);
+      cursor = found + token.raw.length;
+      currentLine = from + newlines(token.raw);
+      if (token.type === "blockquote") {
+        const quote = token as Tokens.Blockquote;
+        const withoutEmptyTail = quote.raw.replace(
+          /(?:\n {0,3}>[ \t]*)+\n?$/u,
+          "",
+        );
+        if (lineCount(withoutEmptyTail) === lineCount(quote.text))
+          visit(quote.tokens, quote.text, from);
+      } else if (token.type === "list") {
+        const list = token as Tokens.List;
+        let itemCursor = 0;
+        let itemLine = from;
+        for (const item of list.items) {
+          const at = list.raw.indexOf(item.raw, itemCursor);
+          if (at < 0) break;
+          const start = itemLine + newlines(list.raw, itemCursor, at);
+          itemCursor = at + item.raw.length;
+          itemLine = start + newlines(item.raw);
+          const span = Math.max(1, lineCount(item.raw));
+          result.set(item, { from: start, to: start + span });
           if (lineCount(item.raw.trimEnd()) === lineCount(item.text.trimEnd()))
             visit(item.tokens, item.text, start);
         }

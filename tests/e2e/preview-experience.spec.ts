@@ -214,6 +214,32 @@ test("TSV and HTML tables paste as editable Markdown, while plain paste and code
   await expect.poll(() => sourceText(page)).toBe("```text\nA\tB\n1\t2\n```");
 });
 
+test("merged HTML tables with colspan and rowspan expand into aligned GFM tables with undo", async ({
+  page,
+}) => {
+  const editor = await loadMarkdown(page, "正文");
+  await editor.focus();
+  await editor.press("ControlOrMeta+a");
+  await paste(
+    page,
+    "分类\t指标\n中文组\tQ1\t100\nQ2\t200",
+    '<table><thead><tr><th align="left">分类</th><th colspan="2" align="right">指标</th></tr></thead><tbody><tr><td rowspan="2"><strong>中文组</strong></td><td>Q1</td><td>100</td></tr><tr><td>Q2</td><td>200</td></tr></tbody></table>',
+  );
+  await page.getByRole("radio", { name: "源码", exact: true }).click();
+  await expect
+    .poll(() => sourceText(page))
+    .toBe(
+      [
+        "| 分类 | 指标 |  |",
+        "| :--- | ---: | ---: |",
+        "| **中文组** | Q1 | 100 |",
+        "|  | Q2 | 200 |",
+      ].join("\n"),
+    );
+  await editor.press("ControlOrMeta+z");
+  await expect.poll(() => sourceText(page)).toBe("正文");
+});
+
 test("copy provides rich HTML and exact Markdown for a lossless editor round trip", async ({
   page,
 }) => {
