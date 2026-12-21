@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { markdownLanguage } from "@codemirror/lang-markdown";
-import { tags } from "@lezer/highlight";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { highlightTree, tags } from "@lezer/highlight";
 import {
   codeHighlightLimits,
   codeLanguageChoices,
@@ -213,6 +213,49 @@ describe("shared code grammar highlighting", () => {
     expect(
       highlightCode("# 代码中的标题", "markdown")?.some(
         (span) => span.className === "cm-code-definition",
+      ),
+    ).toBe(true);
+  });
+
+  it("scopes code-token highlighting away from outer Markdown syntax marks", () => {
+    const outer = markdown({
+      base: markdownLanguage,
+      codeLanguages: codeLanguageForInfo,
+    });
+    const doc = [
+      "# 文档标题",
+      "",
+      '[**说明资料**](old.md "标题")',
+      "",
+      "```diff",
+      "@@ -1,1 +1,1 @@",
+      "-旧内容",
+      "+新内容",
+      "```",
+      "",
+      "```markdown",
+      "# 代码中的标题",
+      "```",
+    ].join("\n");
+    const tree = outer.language.parser.parse(doc);
+    const fenceStart = doc.indexOf("```diff");
+    const spans: { from: number; to: number; className: string }[] = [];
+    highlightTree(tree, codeTokenHighlighter, (from, to, className) => {
+      spans.push({ from, to, className });
+    });
+    expect(spans.filter((span) => span.from < fenceStart)).toEqual([]);
+    expect(
+      spans.some(
+        (span) =>
+          span.className === "cm-code-definition" &&
+          doc.slice(span.from, span.to) === "@@ -1,1 +1,1 @@",
+      ),
+    ).toBe(true);
+    expect(
+      spans.some(
+        (span) =>
+          span.className === "cm-code-definition" &&
+          doc.slice(span.from, span.to) === "# 代码中的标题",
       ),
     ).toBe(true);
   });

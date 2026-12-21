@@ -326,7 +326,7 @@ describe("Recent editing in the native WebView", () => {
       await seed(original, layout);
       await command("代码块：设置语言");
       const choices = await field("选择常用代码语言");
-      assert.equal(await choices.$$("option").length, 14);
+      assert.equal(await choices.$$("option").length, 29);
       await select(choices, "jsonc");
       assert.equal(
         await (await field("代码语言和附加信息")).getValue(),

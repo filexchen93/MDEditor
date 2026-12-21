@@ -151,32 +151,44 @@ export function codeLanguageForInfo(info: string): Language | null {
 }
 
 // Stable, application-owned class names. No document text can become a class.
-export const codeTokenHighlighter = tagHighlighter([
-  { tag: [tags.keyword, tags.tagName, tags.deleted], class: "cm-code-keyword" },
+export const codeTokenHighlighter = tagHighlighter(
+  [
+    {
+      tag: [tags.keyword, tags.tagName, tags.deleted],
+      class: "cm-code-keyword",
+    },
+    {
+      tag: [tags.string, tags.special(tags.string), tags.inserted],
+      class: "cm-code-string",
+    },
+    {
+      tag: [tags.number, tags.bool, tags.null, tags.atom],
+      class: "cm-code-literal",
+    },
+    {
+      tag: [tags.comment, tags.lineComment, tags.blockComment],
+      class: "cm-code-comment",
+    },
+    {
+      tag: [
+        tags.definition(tags.variableName),
+        tags.propertyName,
+        tags.attributeName,
+        tags.typeName,
+        tags.meta,
+      ],
+      class: "cm-code-definition",
+    },
+    { tag: tags.function(tags.variableName), class: "cm-code-function" },
+  ],
   {
-    tag: [tags.string, tags.special(tags.string), tags.inserted],
-    class: "cm-code-string",
+    // Scope code-token classes to embedded code grammars (including fenced
+    // Markdown via `codeMarkdown`) so outer Markdown syntax such as link
+    // brackets, heading markers, and YAML front matter (`tags.meta` /
+    // `tags.processingInstruction`) never receive code-token spans.
+    scope: (node) => node.prop(languageDataProp) !== markdownLanguage.data,
   },
-  {
-    tag: [tags.number, tags.bool, tags.null, tags.atom],
-    class: "cm-code-literal",
-  },
-  {
-    tag: [tags.comment, tags.lineComment, tags.blockComment],
-    class: "cm-code-comment",
-  },
-  {
-    tag: [
-      tags.definition(tags.variableName),
-      tags.propertyName,
-      tags.attributeName,
-      tags.typeName,
-      tags.meta,
-    ],
-    class: "cm-code-definition",
-  },
-  { tag: tags.function(tags.variableName), class: "cm-code-function" },
-]);
+);
 
 export const codeHighlightLimits = Object.freeze({
   charactersPerBlock: 64 * 1024,
