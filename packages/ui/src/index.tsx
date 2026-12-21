@@ -157,6 +157,25 @@ import {
 } from "./window-fullscreen.js";
 import { ToolbarCustomization } from "./toolbar-customization.js";
 import {
+  PluginManagerDialog,
+  type PluginRunFeedback,
+} from "./plugin-dialog.js";
+import {
+  getEffectivePluginGrant,
+  installPluginPackage,
+  loadPluginRegistry,
+  savePluginRegistry,
+  setPluginPermissions,
+  uninstallPlugin,
+  type PluginRegistryState,
+} from "./plugin-registry.js";
+import { runIsolatedPlugin } from "./plugin-runtime.js";
+import type {
+  PluginDocumentSnapshot,
+  PluginEditRequest,
+  PluginPermission,
+} from "@mdeditor/plugin-api";
+import {
   EditorSelectionMenu,
   type EditorSelectionAction,
 } from "./editor-selection-menu.js";
@@ -749,6 +768,11 @@ export function AppShell({
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [toolbarCustomizationOpen, setToolbarCustomizationOpen] =
     useState(false);
+  const [pluginRegistry, setPluginRegistry] = useState<PluginRegistryState>(
+    () => loadPluginRegistry(),
+  );
+  const [pluginManagerOpen, setPluginManagerOpen] = useState(false);
+  const [runningPluginId, setRunningPluginId] = useState<string | null>(null);
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
   const [lineJump, setLineJump] = useState<{
     readonly documentId: string;
@@ -4352,6 +4376,154 @@ export function AppShell({
     );
   }
 
+  async function installPlugin(rawPackage: unknown): Promise<string> {
+    const installed = await installPluginPackage(pluginRegistry, rawPackage);
+    savePluginRegistry(installed.state);
+    setPluginRegistry(installed.state);
+    const { name, version } = installed.record.pkg.manifest;
+    const message = installed.replaced
+      ? `已更新插件“${name}”（v${version}）；如完整性已变化，旧授权已自动撤销。`
+      : `已安装插件“${name}”（v${version}），默认未授予权限，请按需勾选授权。`;
+    setNotice(message);
+    return message;
+  }
+
+  function updatePluginGrant(
+    pluginId: string,
+    permissions: readonly PluginPermission[],
+  ): string | null {
+    try {
+      const next = setPluginPermissions(pluginRegistry, pluginId, permissions);
+      savePluginRegistry(next);
+      setPluginRegistry(next);
+      return null;
+    } catch (error) {
+      return getErrorMessage(error);
+    }
+  }
+
+  function removePlugin(pluginId: string): string | null {
+    try {
+      const next = uninstallPlugin(pluginRegistry, pluginId);
+      savePluginRegistry(next);
+      setPluginRegistry(next);
+      return null;
+    } catch (error) {
+      return getErrorMessage(error);
+    }
+  }
+
+  async function runInstalledPlugin(
+    pluginId: string,
+  ): Promise<PluginRunFeedback> {
+    if (busy || !recoveryReady || standby || runningPluginId !== null) {
+      return { ok: false, message: "当前无法运行插件，请稍后再试。" };
+    }
+    const installed = pluginRegistry.plugins.find(
+      (item) => item.pkg.manifest.id === pluginId,
+    );
+    if (installed === undefined) {
+      return { ok: false, message: "未找到指定的已安装插件。" };
+    }
+    const targetDocumentId = activeDocumentId;
+    const targetEditor = editor.current;
+    if (targetEditor === null) {
+      return { ok: false, message: "当前没有可访问的活动文档。" };
+    }
+    const grant = getEffectivePluginGrant(pluginRegistry, pluginId);
+    setRunningPluginId(pluginId);
+    try {
+      const result = await runIsolatedPlugin(installed.pkg, grant, {
+        readActiveDocument: (): Promise<PluginDocumentSnapshot | null> => {
+          const activeTab = workspaceRef.current.tabs.find(
+            (tab) => tab.id === targetDocumentId,
+          );
+          const mounted = editors.current.get(targetDocumentId);
+          if (
+            workspaceRef.current.activeId !== targetDocumentId ||
+            activeTab === undefined ||
+            mounted?.editor !== targetEditor
+          ) {
+            return Promise.resolve(null);
+          }
+          return Promise.resolve({
+            id: activeTab.session.id,
+            path: activeTab.session.path,
+            text: targetEditor.getText(),
+            revision: activeTab.session.currentRevision,
+            readOnly: activeTab.session.readOnly,
+          });
+        },
+        applyDocumentEdits: (
+          request: PluginEditRequest,
+        ): Promise<PluginDocumentSnapshot> => {
+          const activeTab = workspaceRef.current.tabs.find(
+            (tab) => tab.id === targetDocumentId,
+          );
+          const mounted = editors.current.get(targetDocumentId);
+          if (
+            workspaceRef.current.activeId !== targetDocumentId ||
+            activeTab === undefined ||
+            mounted?.editor !== targetEditor
+          ) {
+            return Promise.reject(
+              new Error("活动文档已切换，已取消插件编辑。"),
+            );
+          }
+          if (activeTab.session.readOnly) {
+            return Promise.reject(
+              new Error("当前文档为只读模式，插件无法修改。"),
+            );
+          }
+          if (activeTab.session.currentRevision !== request.expectedRevision) {
+            return Promise.reject(
+              new Error("文档修订号已变化，已拒绝过期插件编辑。"),
+            );
+          }
+          const currentText = targetEditor.getText();
+          for (const edit of request.edits) {
+            if (edit.to > currentText.length) {
+              return Promise.reject(
+                new Error("插件编辑区间超出当前文档长度。"),
+              );
+            }
+          }
+          targetEditor.applyTextChange(
+            request.edits.map(({ from, to, insert }) => ({ from, to, insert })),
+            "plugin",
+          );
+          const updatedTab = workspaceRef.current.tabs.find(
+            (tab) => tab.id === targetDocumentId,
+          );
+          const nextRevision =
+            updatedTab?.session.currentRevision ??
+            activeTab.session.currentRevision + 1;
+          return Promise.resolve({
+            id: activeTab.session.id,
+            path: activeTab.session.path,
+            text: targetEditor.getText(),
+            revision: nextRevision,
+            readOnly:
+              updatedTab?.session.readOnly ?? activeTab.session.readOnly,
+          });
+        },
+      });
+      const message =
+        result.notice ??
+        (result.editCount > 0
+          ? `插件“${result.pluginName}”已应用 ${result.editCount} 次局部编辑，可撤销。`
+          : `插件“${result.pluginName}”已执行完成。`);
+      setNotice(message);
+      return { ok: true, message };
+    } catch (error) {
+      const message = `插件“${installed.pkg.manifest.name}”运行失败：${getErrorMessage(error)}`;
+      setNotice(message);
+      return { ok: false, message };
+    } finally {
+      setRunningPluginId(null);
+    }
+  }
+
   async function closeDocument(id: string, focusEditor = false) {
     if (busyRef.current || pendingDocumentCloses.current.has(id)) return;
     const requested = workspaceRef.current.tabs.find((tab) => tab.id === id);
@@ -7875,6 +8047,28 @@ export function AppShell({
       run: () => setToolbarCustomizationOpen(true),
     },
     {
+      id: "manage-plugins",
+      label: "插件：管理插件与权限",
+      keywords: "plugin extension permission sandbox 插件 管理 权限 沙箱",
+      disabled: busy || !recoveryReady,
+      run: () => setPluginManagerOpen(true),
+    },
+    ...pluginRegistry.plugins.map(({ pkg }): AppCommand => ({
+      id: `run-plugin-${pkg.manifest.id}`,
+      label: `插件：运行 ${pkg.manifest.name}`,
+      keywords: `plugin run ${pkg.manifest.id} ${pkg.manifest.name} 插件 运行`,
+      disabled: busy || !recoveryReady || standby || runningPluginId !== null,
+      disabledReason:
+        runningPluginId !== null
+          ? "已有插件正在运行"
+          : standby
+            ? "请先打开或新建文档"
+            : undefined,
+      run: () => {
+        void runInstalledPlugin(pkg.manifest.id);
+      },
+    })),
+    {
       id: "toggle-toolbar-position",
       label:
         settings.toolbarPosition === "top"
@@ -9165,6 +9359,21 @@ export function AppShell({
                     <option value="30">停止输入 30 秒后</option>
                   </select>
                 </label>
+                <div className="settings-plugin-entry">
+                  <button
+                    type="button"
+                    disabled={busy || !recoveryReady}
+                    onClick={() => {
+                      const menu = document.querySelector<HTMLDetailsElement>(
+                        ".titlebar-actions > .settings-menu:not(.export-menu)",
+                      );
+                      if (menu !== null) menu.open = false;
+                      setPluginManagerOpen(true);
+                    }}
+                  >
+                    管理插件与权限（{pluginRegistry.plugins.length}）
+                  </button>
+                </div>
               </section>
               <section
                 id="settings-shortcuts"
@@ -10085,6 +10294,22 @@ export function AppShell({
           }
           onClose={() => {
             setToolbarCustomizationOpen(false);
+            editor.current?.focus();
+          }}
+        />
+      ) : null}
+      {pluginManagerOpen ? (
+        <PluginManagerDialog
+          registry={pluginRegistry}
+          busy={busy || !recoveryReady}
+          documentUnavailable={standby}
+          runningPluginId={runningPluginId}
+          onInstall={installPlugin}
+          onSetPermissions={updatePluginGrant}
+          onRun={runInstalledPlugin}
+          onUninstall={removePlugin}
+          onClose={() => {
+            setPluginManagerOpen(false);
             editor.current?.focus();
           }}
         />

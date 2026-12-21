@@ -13,6 +13,17 @@ export interface PluginManifest {
   readonly permissions: readonly PluginPermission[];
 }
 
+export interface PluginPackage {
+  readonly manifest: PluginManifest;
+  readonly source: string;
+  readonly integrity: string;
+}
+
+export const PLUGIN_PACKAGE_LIMITS = Object.freeze({
+  maximumSourceBytes: 256 * 1024,
+  maximumPackageBytes: 320 * 1024,
+});
+
 export interface PluginGrant {
   readonly pluginId: string;
   readonly permissions: readonly PluginPermission[];
@@ -62,6 +73,10 @@ export class PluginValidationError extends Error {
   override readonly name = "PluginValidationError";
 }
 
+export class PluginIntegrityError extends Error {
+  override readonly name = "PluginIntegrityError";
+}
+
 export class PluginPermissionError extends Error {
   override readonly name = "PluginPermissionError";
 
@@ -81,6 +96,8 @@ const manifestKeys = new Set([
   "entry",
   "permissions",
 ]);
+const packageKeys = new Set(["manifest", "source", "integrity"]);
+const integrityPattern = /^sha256-[0-9a-f]{64}$/u;
 const permissionSet = new Set<string>(PLUGIN_PERMISSIONS);
 const semanticVersionPattern = new RegExp(
   "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)" +
@@ -177,6 +194,72 @@ export function parsePluginManifest(value: unknown): PluginManifest {
     entry: parseEntry(value.entry),
     permissions: parsePermissions(value.permissions),
   });
+}
+
+export async function computePluginIntegrity(source: string): Promise<string> {
+  if (typeof source !== "string") {
+    validationError("Plugin source must be a string");
+  }
+  const bytes = new TextEncoder().encode(source);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `sha256-${hex}`;
+}
+
+export function parsePluginPackage(value: unknown): PluginPackage {
+  if (!isRecord(value)) validationError("Plugin package must be an object");
+  for (const key of Object.keys(value)) {
+    if (!packageKeys.has(key))
+      validationError(`Unknown plugin package field: ${key}`);
+  }
+  const manifest = parsePluginManifest(value.manifest);
+  if (typeof value.source !== "string") {
+    validationError("Plugin source must be a string");
+  }
+  if (value.source.trim().length === 0 || value.source.includes("\0")) {
+    validationError("Plugin source must be non-empty UTF-8 JavaScript");
+  }
+  const sourceBytes = new TextEncoder().encode(value.source).byteLength;
+  if (sourceBytes > PLUGIN_PACKAGE_LIMITS.maximumSourceBytes) {
+    validationError(
+      `Plugin source exceeds ${PLUGIN_PACKAGE_LIMITS.maximumSourceBytes} bytes`,
+    );
+  }
+  if (
+    typeof value.integrity !== "string" ||
+    !integrityPattern.test(value.integrity)
+  ) {
+    validationError("Plugin integrity must be a lowercase sha256-<hex> digest");
+  }
+  return Object.freeze({
+    manifest,
+    source: value.source,
+    integrity: value.integrity,
+  });
+}
+
+export async function verifyPluginPackage(
+  value: unknown,
+): Promise<PluginPackage> {
+  const pkg = parsePluginPackage(value);
+  const actual = await computePluginIntegrity(pkg.source);
+  if (actual !== pkg.integrity) {
+    throw new PluginIntegrityError(
+      `Plugin ${pkg.manifest.id} integrity mismatch: expected ${pkg.integrity}, computed ${actual}`,
+    );
+  }
+  return pkg;
+}
+
+export async function createPluginPackage(
+  manifestValue: PluginManifest,
+  source: string,
+): Promise<PluginPackage> {
+  const manifest = parsePluginManifest(manifestValue);
+  const integrity = await computePluginIntegrity(source);
+  return parsePluginPackage({ manifest, source, integrity });
 }
 
 export function createPluginGrant(

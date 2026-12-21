@@ -1,12 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  computePluginIntegrity,
   createPluginGrant,
   createPluginHostApi,
+  createPluginPackage,
   parsePluginManifest,
+  parsePluginPackage,
+  PLUGIN_PACKAGE_LIMITS,
+  PluginIntegrityError,
   PluginPermissionError,
   PluginValidationError,
   requirePluginPermission,
+  verifyPluginPackage,
   type PluginDocumentSnapshot,
   type PluginEditRequest,
   type PluginManifest,
@@ -175,6 +181,60 @@ describe("plugin host API", () => {
         },
       ),
     ).toThrow("does not match");
+  });
+});
+
+describe("plugin package integrity", () => {
+  const manifest = parsePluginManifest(manifestSource);
+  const validSource =
+    "export async function run(api) { return { notice: api.plugin.name }; }";
+
+  it("creates, parses, and verifies an immutable SHA-256 plugin package", async () => {
+    const pkg = await createPluginPackage(manifest, validSource);
+    expect(pkg.integrity).toMatch(/^sha256-[0-9a-f]{64}$/u);
+    expect(Object.isFrozen(pkg)).toBe(true);
+    expect(await verifyPluginPackage(pkg)).toEqual(pkg);
+    expect(await computePluginIntegrity(validSource)).toBe(pkg.integrity);
+  });
+
+  it("rejects tampered source bytes with PluginIntegrityError", async () => {
+    const pkg = await createPluginPackage(manifest, validSource);
+    await expect(
+      verifyPluginPackage({ ...pkg, source: `${pkg.source}\n// tampered` }),
+    ).rejects.toThrow(PluginIntegrityError);
+  });
+
+  it("rejects malformed, oversized, or authority-expanding packages", () => {
+    const validDigest = `sha256-${"a".repeat(64)}`;
+    expect(() =>
+      parsePluginPackage({
+        manifest,
+        source: validSource,
+        integrity: "md5-1234",
+      }),
+    ).toThrow(PluginValidationError);
+    expect(() =>
+      parsePluginPackage({
+        manifest,
+        source: validSource,
+        integrity: validDigest,
+        extra: true,
+      }),
+    ).toThrow(PluginValidationError);
+    expect(() =>
+      parsePluginPackage({
+        manifest,
+        source: "a".repeat(PLUGIN_PACKAGE_LIMITS.maximumSourceBytes + 1),
+        integrity: validDigest,
+      }),
+    ).toThrow(PluginValidationError);
+    expect(() =>
+      parsePluginPackage({
+        manifest,
+        source: "   \n  ",
+        integrity: validDigest,
+      }),
+    ).toThrow(PluginValidationError);
   });
 });
 

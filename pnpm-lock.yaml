@@ -279,6 +279,9 @@ importers:
       '@mdeditor/markdown':
         specifier: workspace:*
         version: link:../markdown
+      '@mdeditor/plugin-api':
+        specifier: workspace:*
+        version: link:../plugin-api
       '@mdeditor/renderers':
         specifier: workspace:*
         version: link:../renderers

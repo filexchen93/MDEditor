@@ -23,6 +23,7 @@
     "@mdeditor/document-session": "workspace:*",
     "@mdeditor/editor-core": "workspace:*",
     "@mdeditor/markdown": "workspace:*",
+    "@mdeditor/plugin-api": "workspace:*",
     "@mdeditor/renderers": "workspace:*"
   },
   "peerDependencies": {

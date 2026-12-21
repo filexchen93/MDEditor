@@ -2893,6 +2893,107 @@ textarea {
   cursor: default;
 }
 
+.settings-plugin-entry {
+  margin-top: 6px;
+}
+
+.plugin-manager-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+
+.plugin-manager-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.plugin-manager-intro,
+.plugin-manager-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.plugin-manager-import {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.plugin-file-input {
+  display: none;
+}
+
+.plugin-manager-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plugin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.plugin-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.plugin-card-meta {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.plugin-permissions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.plugin-permissions legend {
+  padding: 0 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.plugin-permission-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.plugin-permission-option > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.plugin-permission-hint {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
 .document-statistics,
 .selection-statistics {
   white-space: nowrap;
