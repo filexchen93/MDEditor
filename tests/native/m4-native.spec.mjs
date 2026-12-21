@@ -1500,13 +1500,25 @@ describe("Native Tauri workflows", () => {
     );
     await waitForSource(editor, expectedGuide);
     await exactButton("保存").then((button) => button.click());
+    await browser.waitUntil(async () =>
+      (await $(".document-notice").getText()).includes("已安全保存"),
+    );
     assert.equal(await readFile(guidePath, "utf8"), expectedGuide);
   });
 
   it("uses the command palette and undoable image description controls in the real WebView", async () => {
     await browser.switchToWindow("main");
     await openFileMenu();
-    await exactButton("新建").then((button) => button.click());
+    const newButton = await exactButton("新建");
+    await newButton.waitForEnabled();
+    await newButton.click();
+    await browser.waitUntil(async () =>
+      (
+        await $(
+          '[role="tablist"][aria-label="文档标签页"] [role="tab"][aria-selected="true"]',
+        ).getText()
+      ).includes("未命名"),
+    );
     await exactButton("源码").then((button) => button.click());
     const editor = await $(
       '.editor-document-host:not([hidden]) [role="textbox"][aria-label="Markdown 源码编辑器"]',

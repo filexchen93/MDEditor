@@ -4708,6 +4708,7 @@ export function AppShell({
     if (!event.currentTarget.open) return;
     const current = event.currentTarget;
     if (current.classList.contains("export-menu")) void loadDocxReference();
+    if (current.classList.contains("file-menu")) refreshRecentDocuments();
     document
       .querySelectorAll<HTMLDetailsElement>(".titlebar-actions > details[open]")
       .forEach((menu) => {

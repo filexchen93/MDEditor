@@ -130,11 +130,58 @@ async function replaceSource(text) {
   await browser.waitUntil(async () => (await copiedSource()) === text);
 }
 
+async function ensureRecentFixtures(runDirectory) {
+  const recentFile = path.join(
+    runDirectory,
+    "app-data",
+    "state",
+    "recent.json",
+  );
+  let existing = [];
+  try {
+    const parsed = JSON.parse(await readFile(recentFile, "utf8"));
+    if (Array.isArray(parsed)) existing = parsed;
+  } catch {
+    existing = [];
+  }
+  const required = [
+    nativeUtf16LePath(runDirectory),
+    nativeGb18030Path(runDirectory),
+  ];
+  const merged = [
+    ...required,
+    ...existing.filter((item) => !required.includes(item)),
+  ].slice(0, 10);
+  await writeFile(recentFile, JSON.stringify(merged));
+}
+
 async function openRecentFile(filePath, expectedTabFragment) {
-  await browser.execute(() => {
+  await browser.executeAsync((done) => {
     const menu = document.querySelector("details.file-menu");
-    if (menu) menu.open = true;
+    if (!menu) {
+      done();
+      return;
+    }
+    if (menu.open) {
+      menu.open = false;
+      window.setTimeout(() => {
+        menu.open = true;
+        done();
+      }, 0);
+    } else {
+      menu.open = true;
+      done();
+    }
   });
+  await browser.waitUntil(() =>
+    browser.execute((selectedPath) => {
+      const select = document.querySelector('[aria-label="最近文件"]');
+      if (!select) return false;
+      return Array.from(select.options).some(
+        (option) => option.value === selectedPath,
+      );
+    }, filePath),
+  );
   await browser.execute((selectedPath) => {
     const select = document.querySelector('[aria-label="最近文件"]');
     select.value = selectedPath;
@@ -197,6 +244,7 @@ async function uploadPluginBundle(fileName, jsonText) {
 describe("Native legacy encodings and isolated plugin host", () => {
   before(async () => {
     await browser.switchToWindow("main");
+    await ensureRecentFixtures(process.env.MDEDITOR_NATIVE_RUN_DIR);
   });
 
   afterEach(async function () {
@@ -330,7 +378,7 @@ export async function run(api) {
     assert.equal(await checkboxes[1].isSelected(), false);
 
     // 3. Running with zero permissions fails explicitly.
-    await (await dialog.$('//button[normalize-space(.)="运行插件"]')).click();
+    await (await dialog.$('.//button[normalize-space(.)="运行插件"]')).click();
     await browser.waitUntil(async () =>
       (await dialog.$('[role="alert"]').getText()).includes(
         "missing-read-permission",
@@ -340,7 +388,7 @@ export async function run(api) {
     // 4. Grant read-only permission and execute in real Worker under Tauri CSP.
     await checkboxes[0].click();
     await browser.waitUntil(async () => checkboxes[0].isSelected());
-    await (await dialog.$('//button[normalize-space(.)="运行插件"]')).click();
+    await (await dialog.$('.//button[normalize-space(.)="运行插件"]')).click();
     await browser.waitUntil(
       async () =>
         (await dialog.$('[role="status"]').getText()).includes(
@@ -354,7 +402,7 @@ export async function run(api) {
     // 5. Grant edit permission, close dialog, run via Command Palette, and undo cleanly.
     await checkboxes[1].click();
     await browser.waitUntil(async () => checkboxes[1].isSelected());
-    await (await dialog.$('//button[normalize-space(.)="关闭"]')).click();
+    await (await dialog.$('.//button[normalize-space(.)="关闭"]')).click();
     await dialog.waitForDisplayed({ reverse: true });
 
     await runCommand("插件：运行 原生测试插件");
@@ -372,12 +420,14 @@ export async function run(api) {
     await runCommand("插件：管理插件与权限");
     const reopened = await $("dialog[open].plugin-manager-dialog");
     await reopened.waitForDisplayed();
-    await (await reopened.$('//button[normalize-space(.)="卸载"]')).click();
-    await (await reopened.$('//button[normalize-space(.)="确认卸载"]')).click();
+    await (await reopened.$('.//button[normalize-space(.)="卸载"]')).click();
+    await (
+      await reopened.$('.//button[normalize-space(.)="确认卸载"]')
+    ).click();
     await browser.waitUntil(
       async () => (await reopened.$$(".plugin-card")).length === 0,
     );
-    await (await reopened.$('//button[normalize-space(.)="关闭"]')).click();
+    await (await reopened.$('.//button[normalize-space(.)="关闭"]')).click();
     await reopened.waitForDisplayed({ reverse: true });
     assert.equal((await $$("dialog[open].plugin-manager-dialog")).length, 0);
   });
